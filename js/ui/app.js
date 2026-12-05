@@ -1,0 +1,559 @@
+(function (root) {
+  'use strict';
+
+  const CycleEngine = root.IronCycle.CycleEngine;
+  const AnalyticsEngine = root.IronCycle.AnalyticsEngine;
+  const WakeLock = root.IronCycle.WakeLock;
+  const TimerAudio = root.IronCycle.TimerAudio;
+  const Storage = root.IronCycle.Storage;
+  const Store = root.IronCycle.Store;
+  const { escapeHtml, SVG } = root.IronCycle.UI.Icons;
+  const { renderTodayView, renderPlateBadge } = root.IronCycle.UI.TodayView;
+  const { renderProgramsView } = root.IronCycle.UI.ProgramsView;
+  const { renderAnalyticsView } = root.IronCycle.UI.AnalyticsView;
+  const { renderSettingsView } = root.IronCycle.UI.SettingsView;
+  const { renderModal } = root.IronCycle.UI.Modals;
+
+  function boot() {
+    const appEl = document.getElementById('app');
+    const timerBarRoot = document.getElementById('timer-bar-root');
+    const modalRoot = document.getElementById('modal-root');
+    const toastRoot = document.getElementById('toast-root');
+
+    const store = Store.createStore();
+    const uiState = {
+      activeTab: 'today',
+      programDayFilter: 'day1',
+      chartExerciseId: null,
+      chartMetric: 'maxWeight',
+      chartPointIndex: null,
+      modal: null
+    };
+
+    function showToast(msg) {
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = msg;
+      toastRoot.appendChild(el);
+      setTimeout(() => {
+        el.remove();
+      }, 2600);
+    }
+
+    let wakeLockState = { supported: false, desired: false, active: false };
+    const wakeLock = WakeLock.createWakeLockController((nextWl) => {
+      wakeLockState = nextWl;
+      updateWakeLockPill();
+    });
+    wakeLockState = wakeLock.getState();
+
+    const timer = TimerAudio.createRestTimerController({
+      getSettings: () => store.getState().settings,
+      onTick: (tState) => renderTimerBar(tState),
+      onComplete: () => {
+        showToast('組間休息結束，準備下一組！');
+      }
+    });
+
+    function formatClock(seconds) {
+      const s = Math.max(0, Number(seconds) || 0);
+      const mins = Math.floor(s / 60);
+      const secs = s % 60;
+      return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+
+    function renderTimerBar(tState) {
+      if (!tState || !tState.visible) {
+        timerBarRoot.innerHTML = '';
+        return;
+      }
+      timerBarRoot.innerHTML = `
+        <div class="timer-bar ${tState.finished ? 'is-done' : ''}">
+          <div class="timer-left">
+            <span class="timer-label">${tState.finished ? '休息完成！請開始下一組' : `組間休息倒數 · ${escapeHtml(tState.label)}`}</span>
+            <span class="timer-clock tabular">${tState.finished ? '00:00' : formatClock(tState.remainingSeconds)}</span>
+          </div>
+          <div class="timer-controls">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="timer-adjust" data-delta="-15">-15s</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="timer-adjust" data-delta="15">+15s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="timer-dismiss">${tState.finished ? '關閉' : '略過'}</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function updateWakeLockPill() {
+      const btn = document.getElementById('wakelock-btn');
+      if (!btn) return;
+      btn.className = `wakelock-pill ${wakeLockState.active ? 'is-active' : ''} ${!wakeLockState.supported ? 'is-unsupported' : ''}`;
+      const textEl = btn.querySelector('[data-wl-label]');
+      if (textEl) {
+        textEl.textContent = !wakeLockState.supported
+          ? '不支援恆亮'
+          : wakeLockState.active
+            ? '恆亮 ON'
+            : '恆亮 OFF';
+      }
+    }
+
+    function syncAutoWakeLock() {
+      const state = store.getState();
+      const vm = CycleEngine.getTodayViewModel(state.cycle, CycleEngine.formatDateLocal());
+      const shouldLock =
+        state.settings.autoWakeLockDuringWorkout &&
+        uiState.activeTab === 'today' &&
+        vm.status === 'workout';
+      if (shouldLock && wakeLockState.supported && !wakeLockState.desired) {
+        wakeLock.request();
+      }
+    }
+
+    function render() {
+      let bodyHtml = '';
+      if (uiState.activeTab === 'today') {
+        bodyHtml = renderTodayView(store);
+      } else if (uiState.activeTab === 'programs') {
+        bodyHtml = renderProgramsView(store, uiState);
+      } else if (uiState.activeTab === 'analytics') {
+        bodyHtml = renderAnalyticsView(store, uiState);
+      } else {
+        bodyHtml = renderSettingsView(store, wakeLockState);
+      }
+
+      const wlLabel = !wakeLockState.supported
+        ? '不支援恆亮'
+        : wakeLockState.active
+          ? '恆亮 ON'
+          : '恆亮 OFF';
+
+      appEl.innerHTML = `
+        <header class="top-header">
+          <div class="brand-wrap">
+            <div class="brand-logo">${SVG.dumbbell}</div>
+            <div>
+              <div class="brand-title">鐵紀律</div>
+              <div class="brand-sub">做 2 休 1 成長型健身紀錄</div>
+            </div>
+          </div>
+          <button type="button" id="wakelock-btn"
+            class="wakelock-pill ${wakeLockState.active ? 'is-active' : ''} ${!wakeLockState.supported ? 'is-unsupported' : ''}"
+            data-action="toggle-wakelock"
+            aria-label="切換螢幕恆亮">
+            ${SVG.sun}
+            <span data-wl-label>${wlLabel}</span>
+          </button>
+        </header>
+
+        <main class="main-content">${bodyHtml}</main>
+
+        <nav class="bottom-nav" aria-label="主導覽列">
+          <div class="bottom-nav-inner">
+            <button type="button" class="nav-item ${uiState.activeTab === 'today' ? 'is-active' : ''}" data-action="goto-tab" data-tab="today">
+              ${SVG.dumbbell}<span>今日課表</span>
+            </button>
+            <button type="button" class="nav-item ${uiState.activeTab === 'programs' ? 'is-active' : ''}" data-action="goto-tab" data-tab="programs">
+              ${SVG.calendar}<span>課表總覽</span>
+            </button>
+            <button type="button" class="nav-item ${uiState.activeTab === 'analytics' ? 'is-active' : ''}" data-action="goto-tab" data-tab="analytics">
+              ${SVG.chart}<span>成長數據</span>
+            </button>
+            <button type="button" class="nav-item ${uiState.activeTab === 'settings' ? 'is-active' : ''}" data-action="goto-tab" data-tab="settings">
+              ${SVG.settings}<span>設定</span>
+            </button>
+          </div>
+        </nav>
+      `;
+
+      modalRoot.innerHTML = renderModal(uiState.modal, store);
+      renderTimerBar(timer.getState());
+      syncAutoWakeLock();
+    }
+
+    function updateDraftLiveDisplay(exerciseId, weightForPlate) {
+      const state = store.getState();
+      const draft = state.activeDraft;
+      if (!draft) return;
+      const entry = draft.exercises.find((e) => e.exerciseId === exerciseId);
+      if (entry) {
+        const plateContainer = appEl.querySelector(`[data-plate-container="${CSS.escape(exerciseId)}"]`);
+        if (plateContainer && weightForPlate !== undefined) {
+          plateContainer.innerHTML = renderPlateBadge(entry.venue, weightForPlate);
+        }
+        const evalRes = AnalyticsEngine.evaluatePR(state.logs, exerciseId, entry.sets);
+        const completedCount = entry.sets.filter((s) => s.completed).length;
+        const summaryEl = appEl.querySelector(`[data-exercise-summary="${CSS.escape(exerciseId)}"]`);
+        if (summaryEl) {
+          summaryEl.innerHTML = `已完成 <strong style="color:var(--text)">${completedCount}/${entry.sets.length}</strong> 組 · 容量 <strong style="color:var(--volt)">${evalRes.metrics.volume}</strong> kg`;
+        }
+      }
+
+      let totalSets = 0;
+      let completedSets = 0;
+      let totalVolume = 0;
+      for (const e of draft.exercises) {
+        totalSets += e.sets.length;
+        completedSets += e.sets.filter((s) => s.completed).length;
+        totalVolume += AnalyticsEngine.computeExerciseMetrics(e.sets).volume;
+      }
+      const pct = totalSets > 0 ? Math.round((completedSets / totalSets) * 100) : 0;
+      const setsEl = appEl.querySelector('[data-session-sets]');
+      const volEl = appEl.querySelector('[data-session-volume]');
+      const progEl = appEl.querySelector('[data-session-progress]');
+      if (setsEl) setsEl.textContent = `${completedSets}/${totalSets}`;
+      if (volEl) volEl.textContent = String(Math.round(totalVolume * 10) / 10);
+      if (progEl) progEl.style.width = `${pct}%`;
+    }
+
+    // Event delegation across document
+    document.addEventListener('click', async (event) => {
+      const target = event.target.closest('[data-action]');
+      if (!target) return;
+      const action = target.dataset.action;
+
+      if (action === 'close-modal-backdrop') {
+        if (event.target === target) {
+          uiState.modal = null;
+          render();
+        }
+        return;
+      }
+
+      if (action === 'close-modal') {
+        uiState.modal = null;
+        render();
+        return;
+      }
+
+      if (action === 'toggle-wakelock') {
+        if (!wakeLockState.supported) {
+          showToast('目前瀏覽器不支援螢幕恆亮 (Wake Lock API)');
+          return;
+        }
+        const on = await wakeLock.toggle();
+        showToast(on ? '已開啟螢幕恆亮' : '已關閉螢幕恆亮');
+        return;
+      }
+
+      if (action === 'goto-tab') {
+        uiState.activeTab = target.dataset.tab;
+        render();
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        return;
+      }
+
+      if (action === 'select-program-day') {
+        uiState.programDayFilter = target.dataset.dayId;
+        render();
+        return;
+      }
+
+      if (action === 'switch-venue') {
+        store.switchExerciseVenue(target.dataset.exerciseId, target.dataset.venue);
+        return;
+      }
+
+      if (action === 'apply-progression') {
+        if (store.applyProgressionExercise(target.dataset.exerciseId)) {
+          showToast('已升級為進階動作！');
+        }
+        return;
+      }
+
+      if (action === 'step-field') {
+        const exId = target.dataset.exerciseId;
+        const setIdx = Number(target.dataset.setIndex);
+        const field = target.dataset.field;
+        const delta = Number(target.dataset.delta);
+        const draft = store.getState().activeDraft;
+        const entry = draft?.exercises.find((e) => e.exerciseId === exId);
+        const curVal = Number(entry?.sets[setIdx]?.[field]) || 0;
+        const nextVal = Math.max(0, Math.round((curVal + delta) * 10) / 10);
+        store.updateSetField(exId, setIdx, field, nextVal, true);
+
+        const card = target.closest('[data-exercise-id]');
+        const input = card?.querySelector(`input[data-input-field="${field}"][data-set-index="${setIdx}"]`);
+        if (input) input.value = String(nextVal);
+        updateDraftLiveDisplay(exId, field === 'weight' ? nextVal : undefined);
+        return;
+      }
+
+      if (action === 'toggle-set') {
+        const exId = target.dataset.exerciseId;
+        const setIdx = Number(target.dataset.setIndex);
+        const checked = store.toggleSetCompleted(exId, setIdx);
+        if (checked) {
+          const ex = store.getState().exercises.find((e) => e.id === exId);
+          const restSecs = store.getState().settings.defaultRestSeconds || 60;
+          timer.start(restSecs, ex ? ex.name : '組間休息');
+        }
+        return;
+      }
+
+      if (action === 'set-rpe') {
+        store.updateSetField(
+          target.dataset.exerciseId,
+          Number(target.dataset.setIndex),
+          'rpe',
+          target.dataset.rpe,
+          false
+        );
+        return;
+      }
+
+      if (action === 'add-set') {
+        store.addSetToDraft(target.dataset.exerciseId);
+        return;
+      }
+
+      if (action === 'remove-set') {
+        store.removeSetFromDraft(target.dataset.exerciseId, Number(target.dataset.setIndex));
+        return;
+      }
+
+      if (action === 'timer-adjust') {
+        timer.adjust(Number(target.dataset.delta));
+        return;
+      }
+
+      if (action === 'timer-dismiss') {
+        timer.dismiss();
+        return;
+      }
+
+      if (action === 'postpone-today') {
+        store.postponeToday();
+        showToast('今日已改為休息日，課表進度順延');
+        return;
+      }
+
+      if (action === 'undo-postpone') {
+        store.undoPostpone();
+        showToast('已恢復今日訓練排程');
+        return;
+      }
+
+      if (action === 'train-next-early') {
+        store.trainNextEarly();
+        showToast('已切換至下一課表，開練！');
+        return;
+      }
+
+      if (action === 'finish-workout') {
+        const draft = store.getState().activeDraft;
+        const anyDone = draft?.exercises.some((e) => e.sets.some((s) => s.completed));
+        if (!anyDone) {
+          showToast('請至少打勾完成 1 組後再存檔！');
+          return;
+        }
+        const res = store.completeActiveWorkout();
+        timer.dismiss();
+        if (res) {
+          uiState.modal = { type: 'workout-summary', result: res };
+          render();
+        }
+        return;
+      }
+
+      if (action === 'open-tutorial') {
+        uiState.modal = { type: 'tutorial', exerciseId: target.dataset.exerciseId };
+        render();
+        return;
+      }
+
+      if (action === 'open-add-exercise') {
+        uiState.modal = { type: 'exercise-form', dayId: target.dataset.dayId || 'day1' };
+        render();
+        return;
+      }
+
+      if (action === 'open-edit-exercise') {
+        uiState.modal = { type: 'exercise-form', exerciseId: target.dataset.exerciseId };
+        render();
+        return;
+      }
+
+      if (action === 'delete-exercise') {
+        if (window.confirm('確定要刪除此自訂動作嗎？（既有歷史紀錄仍會保留）')) {
+          store.deleteExercise(target.dataset.exerciseId);
+          showToast('已刪除自訂動作');
+        }
+        return;
+      }
+
+      if (action === 'set-chart-metric') {
+        uiState.chartMetric = target.dataset.metric;
+        render();
+        return;
+      }
+
+      if (action === 'select-chart-point') {
+        uiState.chartPointIndex = Number(target.dataset.index);
+        render();
+        return;
+      }
+
+      if (action === 'quick-rest-seconds') {
+        store.updateSettings({ defaultRestSeconds: Number(target.dataset.seconds) });
+        showToast(`預設組間休息已設為 ${target.dataset.seconds} 秒`);
+        return;
+      }
+
+      if (action === 'export-json') {
+        const json = Storage.exportBackupJson(store.getState());
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `iron-cycle-backup-${CycleEngine.formatDateLocal()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('已下載 JSON 備份檔');
+        return;
+      }
+
+      if (action === 'confirm-import') {
+        if (uiState.modal?.type === 'import-preview') {
+          store.replaceState(uiState.modal.parsed.state);
+          uiState.modal = null;
+          render();
+          showToast('資料還原成功！');
+        }
+        return;
+      }
+
+      if (action === 'reset-all-data') {
+        if (window.confirm('確定要清除所有訓練紀錄與自訂動作，恢復初始設定嗎？')) {
+          store.resetAllData();
+          timer.dismiss();
+          showToast('已重置為初始課表與狀態');
+        }
+      }
+    });
+
+    // Live numeric input without full re-render (preserves mobile keyboard focus)
+    document.addEventListener('input', (event) => {
+      const target = event.target;
+      if (target.dataset.inputField) {
+        const exId = target.dataset.exerciseId;
+        const setIdx = Number(target.dataset.setIndex);
+        const field = target.dataset.inputField;
+        const val = Math.max(0, Number(target.value) || 0);
+        store.updateSetField(exId, setIdx, field, val, true);
+        updateDraftLiveDisplay(exId, field === 'weight' ? val : undefined);
+      }
+    });
+
+    document.addEventListener('change', (event) => {
+      const target = event.target;
+
+      if (target.dataset.action === 'select-chart-exercise') {
+        uiState.chartExerciseId = target.value;
+        uiState.chartPointIndex = null;
+        render();
+        return;
+      }
+
+      if (target.dataset.settingToggle) {
+        store.updateSettings({ [target.dataset.settingToggle]: target.checked });
+        return;
+      }
+
+      if (target.dataset.settingInput === 'defaultRestSeconds') {
+        const val = Math.min(600, Math.max(10, Number(target.value) || 60));
+        store.updateSettings({ defaultRestSeconds: val });
+        return;
+      }
+
+      if (target.dataset.action === 'import-json-file') {
+        const file = target.files && target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const parsed = Storage.parseAndValidateBackup(
+            String(reader.result || ''),
+            CycleEngine.formatDateLocal()
+          );
+          if (!parsed.ok) {
+            showToast(parsed.error);
+            return;
+          }
+          uiState.modal = { type: 'import-preview', parsed };
+          render();
+        };
+        reader.readAsText(file);
+        target.value = '';
+      }
+    });
+
+    document.addEventListener('submit', (event) => {
+      const form = event.target;
+      if (!form.dataset.form) return;
+      event.preventDefault();
+      const fd = new FormData(form);
+
+      if (form.dataset.form === 'save-tutorial') {
+        const exId = form.dataset.exerciseId;
+        const youtubeUrl = String(fd.get('youtubeUrl') || '').trim();
+        const imageUrl = String(fd.get('imageUrl') || '').trim();
+        const cues = String(fd.get('cues') || '').trim();
+
+        if (youtubeUrl && !AnalyticsEngine.parseYouTubeId(youtubeUrl)) {
+          showToast('無法辨識此 YouTube 連結，請貼上完整網址');
+          return;
+        }
+        if (imageUrl && !AnalyticsEngine.isValidHttpUrl(imageUrl)) {
+          showToast('圖片網址必須為有效的 http:// 或 https:// 連結');
+          return;
+        }
+
+        store.updateExercise(exId, { youtubeUrl, imageUrl, cues });
+        uiState.modal = null;
+        render();
+        showToast('動作教學已儲存');
+        return;
+      }
+
+      if (form.dataset.form === 'save-exercise') {
+        const exId = form.dataset.exerciseId;
+        const payload = {
+          dayId: String(fd.get('dayId') || 'day1'),
+          name: String(fd.get('name') || '').trim(),
+          venue: String(fd.get('venue') || '啞鈴'),
+          equipmentLabel: String(fd.get('equipmentLabel') || '').trim() || String(fd.get('venue') || '啞鈴'),
+          defaultWeight: Math.max(0, Number(fd.get('defaultWeight')) || 0),
+          defaultSets: Math.max(1, Number(fd.get('defaultSets')) || 4),
+          defaultReps: Math.max(1, Number(fd.get('defaultReps')) || 10),
+          youtubeUrl: String(fd.get('youtubeUrl') || '').trim(),
+          cues: String(fd.get('cues') || '').trim()
+        };
+        if (!payload.name) {
+          showToast('請輸入動作名稱');
+          return;
+        }
+        if (exId) {
+          delete payload.dayId;
+          store.updateExercise(exId, payload);
+          showToast('已更新動作設定');
+        } else {
+          store.addCustomExercise(payload);
+          showToast('已新增自訂動作');
+        }
+        uiState.modal = null;
+        render();
+      }
+    });
+
+    store.subscribe(() => render());
+    render();
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', boot);
+})(typeof window !== 'undefined' ? window : globalThis);

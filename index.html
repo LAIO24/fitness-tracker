@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="鐵紀律" />
+  <meta name="description" content="行動端優先的個人化成長型健身紀錄 PWA，支援做2休1課表循環、組合式啞鈴自動配片、Wake Lock 螢幕恆亮與成長折線圖。" />
+  <title>鐵紀律 — 個人化成長型健身紀錄</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell"></div>
+  <div id="timer-bar-root" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-container" aria-live="polite"></div>
+
+  <!-- Core Engines -->
+  <script defer src="./js/constants.js"></script>
+  <script defer src="./js/plateEngine.js"></script>
+  <script defer src="./js/cycleEngine.js"></script>
+  <script defer src="./js/analyticsEngine.js"></script>
+  <script defer src="./js/wakeLock.js"></script>
+  <script defer src="./js/timerAudio.js"></script>
+  <script defer src="./js/storage.js"></script>
+  <script defer src="./js/store.js"></script>
+
+  <!-- UI Modules -->
+  <script defer src="./js/ui/icons.js"></script>
+  <script defer src="./js/ui/exerciseDiagrams.js"></script>
+  <script defer src="./js/ui/chartSvg.js"></script>
+  <script defer src="./js/ui/todayView.js"></script>
+  <script defer src="./js/ui/programsView.js"></script>
+  <script defer src="./js/ui/analyticsView.js"></script>
+  <script defer src="./js/ui/settingsView.js"></script>
+  <script defer src="./js/ui/modals.js"></script>
+  <script defer src="./js/ui/app.js"></script>
+</body>
+</html>

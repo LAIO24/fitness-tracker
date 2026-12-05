@@ -1,0 +1,330 @@
+(function (root) {
+  'use strict';
+
+  const Constants = root.IronCycle.Constants;
+  const CycleEngine = root.IronCycle.CycleEngine;
+  const AnalyticsEngine = root.IronCycle.AnalyticsEngine;
+  const Storage = root.IronCycle.Storage;
+
+  function createStore() {
+    let state = Storage.loadState(CycleEngine.formatDateLocal());
+    const listeners = new Set();
+
+    function subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    }
+
+    function persistAndNotify(silent) {
+      Storage.saveState(state);
+      if (!silent) {
+        listeners.forEach((fn) => fn(state));
+      }
+    }
+
+    function getState() {
+      return state;
+    }
+
+    function ensureTodaySync() {
+      const today = CycleEngine.formatDateLocal();
+      const synced = CycleEngine.syncCycleForDate(state.cycle, today);
+      if (JSON.stringify(synced) !== JSON.stringify(state.cycle)) {
+        state.cycle = synced;
+        Storage.saveState(state);
+      }
+    }
+
+    function getOrCreateDraftForDay(dayId) {
+      ensureTodaySync();
+      const today = CycleEngine.formatDateLocal();
+      if (state.activeDraft && state.activeDraft.dayId === dayId && state.activeDraft.date === today) {
+        // Ensure any newly added exercises for this day are included in the draft
+        const dayExercises = state.exercises.filter((e) => e.dayId === dayId);
+        const existingIds = new Set(state.activeDraft.exercises.map((e) => e.exerciseId));
+        let updated = false;
+        for (const ex of dayExercises) {
+          if (!existingIds.has(ex.id)) {
+            state.activeDraft.exercises.push({
+              exerciseId: ex.id,
+              venue: ex.venue,
+              sets: AnalyticsEngine.getLastExerciseTemplate(state.logs, ex, ex.venue)
+            });
+            updated = true;
+          }
+        }
+        if (updated) Storage.saveState(state);
+        return state.activeDraft;
+      }
+
+      const dayExercises = state.exercises.filter((e) => e.dayId === dayId);
+      state.activeDraft = {
+        date: today,
+        dayId,
+        startedAt: new Date().toISOString(),
+        exercises: dayExercises.map((ex) => ({
+          exerciseId: ex.id,
+          venue: ex.venue,
+          sets: AnalyticsEngine.getLastExerciseTemplate(state.logs, ex, ex.venue)
+        }))
+      };
+      Storage.saveState(state);
+      return state.activeDraft;
+    }
+
+    function updateSetField(exerciseId, setIndex, field, value, silent) {
+      if (!state.activeDraft) return;
+      const entry = state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId);
+      if (!entry || !entry.sets[setIndex]) return;
+      entry.sets[setIndex][field] = value;
+      persistAndNotify(Boolean(silent));
+    }
+
+    function toggleSetCompleted(exerciseId, setIndex) {
+      if (!state.activeDraft) return false;
+      const entry = state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId);
+      if (!entry || !entry.sets[setIndex]) return false;
+      const nextVal = !entry.sets[setIndex].completed;
+      entry.sets[setIndex].completed = nextVal;
+      persistAndNotify(false);
+      return nextVal;
+    }
+
+    function addSetToDraft(exerciseId) {
+      if (!state.activeDraft) return;
+      const entry = state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId);
+      if (!entry) return;
+      const last = entry.sets[entry.sets.length - 1] || { weight: 10, reps: 10, rpe: 'just_right' };
+      entry.sets.push({
+        weight: Number(last.weight) || 0,
+        reps: Number(last.reps) || 10,
+        rpe: last.rpe || 'just_right',
+        completed: false
+      });
+      persistAndNotify(false);
+    }
+
+    function removeSetFromDraft(exerciseId, setIndex) {
+      if (!state.activeDraft) return;
+      const entry = state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId);
+      if (!entry || entry.sets.length <= 1) return;
+      entry.sets.splice(setIndex, 1);
+      persistAndNotify(false);
+    }
+
+    function switchExerciseVenue(exerciseId, newVenue) {
+      if (!Constants.VENUES.includes(newVenue)) return;
+      const ex = state.exercises.find((e) => e.id === exerciseId);
+      if (ex) {
+        ex.venue = newVenue;
+        if (ex.variants && ex.variants[newVenue]) {
+          const v = ex.variants[newVenue];
+          ex.name = v.name;
+          ex.equipmentLabel = v.equipmentLabel;
+          ex.defaultWeight = v.defaultWeight;
+          ex.defaultSets = v.defaultSets || 4;
+          ex.defaultReps = v.defaultReps || 10;
+          ex.diagramType = v.diagramType || ex.diagramType;
+          ex.cues = v.cues || ex.cues;
+          ex.progression = v.progression || null;
+        }
+      }
+      if (state.activeDraft) {
+        const entry = state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId);
+        if (entry) {
+          entry.venue = newVenue;
+          // Auto-load last template for that venue if no sets completed yet in current draft
+          const anyCompleted = entry.sets.some((s) => s.completed);
+          if (!anyCompleted && ex) {
+            entry.sets = AnalyticsEngine.getLastExerciseTemplate(state.logs, ex, newVenue);
+          }
+        }
+      }
+      persistAndNotify(false);
+    }
+
+    function applyProgressionExercise(exerciseId) {
+      const ex = state.exercises.find((e) => e.id === exerciseId);
+      if (!ex || !ex.progression) return false;
+      ex.name = ex.progression.name;
+      if (ex.progression.cues) ex.cues = ex.progression.cues;
+      if (ex.variants && ex.variants[ex.venue]) {
+        ex.variants[ex.venue].name = ex.progression.name;
+        if (ex.progression.cues) ex.variants[ex.venue].cues = ex.progression.cues;
+      }
+      persistAndNotify(false);
+      return true;
+    }
+
+    function completeActiveWorkout() {
+      if (!state.activeDraft) return null;
+      const today = CycleEngine.formatDateLocal();
+      const draft = state.activeDraft;
+      const logId = `log-${Date.now()}`;
+
+      let totalVolume = 0;
+      const prSummary = [];
+
+      const loggedExercises = draft.exercises.map((entry) => {
+        const ex = state.exercises.find((e) => e.id === entry.exerciseId);
+        const evalRes = AnalyticsEngine.evaluatePR(state.logs, entry.exerciseId, entry.sets);
+        totalVolume += evalRes.metrics.volume;
+        if (evalRes.isWeightPR || evalRes.isVolumePR) {
+          prSummary.push({
+            exerciseId: entry.exerciseId,
+            name: ex ? ex.name : entry.exerciseId,
+            isWeightPR: evalRes.isWeightPR,
+            isVolumePR: evalRes.isVolumePR,
+            maxWeight: evalRes.metrics.maxWeight,
+            volume: evalRes.metrics.volume
+          });
+        }
+        return {
+          exerciseId: entry.exerciseId,
+          name: ex ? ex.name : entry.exerciseId,
+          venue: entry.venue,
+          sets: entry.sets.map((s) => ({
+            weight: Math.max(0, Number(s.weight) || 0),
+            reps: Math.max(0, Number(s.reps) || 0),
+            rpe: s.rpe || 'just_right',
+            completed: Boolean(s.completed)
+          })),
+          volume: evalRes.metrics.volume,
+          maxWeight: evalRes.metrics.maxWeight,
+          completedSets: evalRes.metrics.completedSets,
+          overallRpe: evalRes.metrics.overallRpe,
+          isWeightPR: evalRes.isWeightPR,
+          isVolumePR: evalRes.isVolumePR
+        };
+      });
+
+      const logRecord = {
+        id: logId,
+        date: today,
+        completedAt: new Date().toISOString(),
+        dayId: draft.dayId,
+        cycleNumber: state.cycle.cycleNumber,
+        totalVolume: Math.round(totalVolume * 10) / 10,
+        exercises: loggedExercises
+      };
+
+      state.logs.push(logRecord);
+      state.cycle = CycleEngine.completeWorkoutSlot(state.cycle, today, logId);
+      state.activeDraft = null;
+      persistAndNotify(false);
+
+      return { logRecord, prSummary };
+    }
+
+    function postponeToday() {
+      const today = CycleEngine.formatDateLocal();
+      state.cycle = CycleEngine.postponeTodayToRest(state.cycle, today);
+      persistAndNotify(false);
+    }
+
+    function undoPostpone() {
+      state.cycle = CycleEngine.cancelPostpone(state.cycle);
+      persistAndNotify(false);
+    }
+
+    function trainNextEarly() {
+      const today = CycleEngine.formatDateLocal();
+      state.cycle = CycleEngine.trainNextEarly(state.cycle, today);
+      state.activeDraft = null;
+      persistAndNotify(false);
+    }
+
+    function updateExercise(exerciseId, patch) {
+      const ex = state.exercises.find((e) => e.id === exerciseId);
+      if (!ex) return;
+      Object.assign(ex, patch);
+      persistAndNotify(false);
+    }
+
+    function addCustomExercise(payload) {
+      const dayList = state.exercises.filter((e) => e.dayId === payload.dayId);
+      const dayIndex = Constants.WORKOUT_DAYS.findIndex((d) => d.id === payload.dayId) + 1;
+      const code = `${dayIndex}-${dayList.length + 1}`;
+      const newEx = {
+        id: `ex-custom-${Date.now()}`,
+        code,
+        dayId: payload.dayId,
+        name: payload.name.trim(),
+        venue: payload.venue || '啞鈴',
+        equipmentLabel: payload.equipmentLabel || payload.venue || '自訂器材',
+        defaultWeight: Math.max(0, Number(payload.defaultWeight) || 0),
+        defaultSets: Math.max(1, Number(payload.defaultSets) || 4),
+        defaultReps: Math.max(1, Number(payload.defaultReps) || 10),
+        imageUrl: (payload.imageUrl || '').trim(),
+        youtubeUrl: (payload.youtubeUrl || '').trim(),
+        cues: (payload.cues || '').trim(),
+        isCustom: true
+      };
+      state.exercises.push(newEx);
+
+      // Also append to activeDraft if currently training this day
+      if (state.activeDraft && state.activeDraft.dayId === newEx.dayId) {
+        state.activeDraft.exercises.push({
+          exerciseId: newEx.id,
+          venue: newEx.venue,
+          sets: AnalyticsEngine.getLastExerciseTemplate(state.logs, newEx, newEx.venue)
+        });
+      }
+
+      persistAndNotify(false);
+      return newEx;
+    }
+
+    function deleteExercise(exerciseId) {
+      const idx = state.exercises.findIndex((e) => e.id === exerciseId && e.isCustom);
+      if (idx === -1) return false;
+      state.exercises.splice(idx, 1);
+      if (state.activeDraft) {
+        state.activeDraft.exercises = state.activeDraft.exercises.filter((e) => e.exerciseId !== exerciseId);
+      }
+      persistAndNotify(false);
+      return true;
+    }
+
+    function updateSettings(patch) {
+      state.settings = { ...state.settings, ...patch };
+      persistAndNotify(false);
+    }
+
+    function replaceState(newState) {
+      state = newState;
+      persistAndNotify(false);
+    }
+
+    function resetAllData() {
+      state = Storage.createDefaultState(CycleEngine.formatDateLocal());
+      persistAndNotify(false);
+    }
+
+    return {
+      subscribe,
+      getState,
+      ensureTodaySync,
+      getOrCreateDraftForDay,
+      updateSetField,
+      toggleSetCompleted,
+      addSetToDraft,
+      removeSetFromDraft,
+      switchExerciseVenue,
+      applyProgressionExercise,
+      completeActiveWorkout,
+      postponeToday,
+      undoPostpone,
+      trainNextEarly,
+      updateExercise,
+      addCustomExercise,
+      deleteExercise,
+      updateSettings,
+      replaceState,
+      resetAllData
+    };
+  }
+
+  root.IronCycle = root.IronCycle || {};
+  root.IronCycle.Store = { createStore };
+})(typeof window !== 'undefined' ? window : globalThis);
