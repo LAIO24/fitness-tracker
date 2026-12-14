@@ -270,9 +270,14 @@
         const nextVal = Math.max(0, Math.round((curVal + delta) * 10) / 10);
         store.updateSetField(exId, setIdx, field, nextVal, true);
 
-        const card = target.closest('[data-exercise-id]');
-        const input = card?.querySelector(`input[data-input-field="${field}"][data-set-index="${setIdx}"]`);
-        if (input) input.value = String(nextVal);
+        const inputGroup = target.closest('.input-group');
+        const card = target.closest('.exercise-card');
+        const input =
+          inputGroup?.querySelector(`input[data-input-field="${field}"]`) ||
+          card?.querySelector(`input[data-input-field="${field}"][data-set-index="${setIdx}"]`);
+        if (input) {
+          input.value = String(nextVal);
+        }
         updateDraftLiveDisplay(exId, field === 'weight' ? nextVal : undefined);
         return;
       }
@@ -451,6 +456,17 @@
 
     document.addEventListener('change', (event) => {
       const target = event.target;
+
+      if (target.dataset.inputField) {
+        const exId = target.dataset.exerciseId;
+        const setIdx = Number(target.dataset.setIndex);
+        const field = target.dataset.inputField;
+        const val = Math.max(0, Number(target.value) || 0);
+        target.value = String(val);
+        store.updateSetField(exId, setIdx, field, val, true);
+        updateDraftLiveDisplay(exId, field === 'weight' ? val : undefined);
+        return;
+      }
 
       if (target.dataset.action === 'toggle-metric-unit') {
         const form = target.closest('form');
