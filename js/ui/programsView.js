@@ -37,6 +37,8 @@
       ${exercises
         .map((ex) => {
           const plate = ex.venue === '啞鈴' && ex.defaultWeight > 0 ? PlateEngine.calculateDumbbellPlates(ex.defaultWeight) : null;
+          const unitShort = ex.metricUnit === 'seconds' ? '秒' : '下';
+          const restSeconds = Number(ex.restSeconds) > 0 ? Number(ex.restSeconds) : 60;
           return `
           <article class="card" style="display:flex;flex-direction:column;gap:10px;">
             <div class="row-between">
@@ -47,7 +49,7 @@
                   ${ex.isCustom ? '<span class="badge badge-cyan">自訂</span>' : ''}
                 </div>
                 <div class="muted small" style="margin-top:4px;">
-                  預設器材：${escapeHtml(ex.equipmentLabel || ex.venue)} · 預設 ${ex.defaultWeight > 0 ? `${ex.defaultWeight}kg` : '無負重'} · ${ex.defaultSets} 組 × ${ex.defaultReps} 下
+                  預設器材：${escapeHtml(ex.equipmentLabel || ex.venue)} · 預設 ${ex.defaultWeight > 0 ? `${ex.defaultWeight}kg` : '無負重'} · ${ex.defaultSets} 組 × ${ex.defaultReps} ${unitShort} · 休息 ${restSeconds} 秒
                 </div>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" data-action="open-tutorial" data-exercise-id="${escapeHtml(ex.id)}">

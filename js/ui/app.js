@@ -282,8 +282,12 @@
         const setIdx = Number(target.dataset.setIndex);
         const checked = store.toggleSetCompleted(exId, setIdx);
         if (checked) {
-          const ex = store.getState().exercises.find((e) => e.id === exId);
-          const restSecs = store.getState().settings.defaultRestSeconds || 60;
+          const state = store.getState();
+          const ex = state.exercises.find((e) => e.id === exId);
+          const restSecs =
+            ex && Number.isFinite(Number(ex.restSeconds)) && Number(ex.restSeconds) > 0
+              ? Number(ex.restSeconds)
+              : state.settings.defaultRestSeconds || 60;
           timer.start(restSecs, ex ? ex.name : '組間休息');
         }
         return;
@@ -448,6 +452,15 @@
     document.addEventListener('change', (event) => {
       const target = event.target;
 
+      if (target.dataset.action === 'toggle-metric-unit') {
+        const form = target.closest('form');
+        const labelEl = form?.querySelector('[data-reps-label]');
+        if (labelEl) {
+          labelEl.textContent = target.value === 'seconds' ? '預設秒數（秒）' : '預設次數（下）';
+        }
+        return;
+      }
+
       if (target.dataset.action === 'select-chart-exercise') {
         uiState.chartExerciseId = target.value;
         uiState.chartPointIndex = null;
@@ -517,6 +530,11 @@
 
       if (form.dataset.form === 'save-exercise') {
         const exId = form.dataset.exerciseId;
+        const rawRest = Number(fd.get('restSeconds'));
+        const restSeconds = Number.isFinite(rawRest) && rawRest > 0
+          ? Math.min(600, Math.max(5, Math.round(rawRest)))
+          : 60;
+        const metricUnit = fd.get('metricUnit') === 'seconds' ? 'seconds' : 'reps';
         const payload = {
           dayId: String(fd.get('dayId') || 'day1'),
           name: String(fd.get('name') || '').trim(),
@@ -525,6 +543,8 @@
           defaultWeight: Math.max(0, Number(fd.get('defaultWeight')) || 0),
           defaultSets: Math.max(1, Number(fd.get('defaultSets')) || 4),
           defaultReps: Math.max(1, Number(fd.get('defaultReps')) || 10),
+          restSeconds,
+          metricUnit,
           youtubeUrl: String(fd.get('youtubeUrl') || '').trim(),
           cues: String(fd.get('cues') || '').trim()
         };

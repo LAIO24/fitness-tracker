@@ -6,6 +6,11 @@
 
   const VENUES = ['啞鈴', '健身房', '徒手'];
 
+  const METRIC_UNITS = [
+    { id: 'reps', label: '次數（下）', shortUnit: '下' },
+    { id: 'seconds', label: '秒數（秒）', shortUnit: '秒' }
+  ];
+
   const RPE_OPTIONS = [
     { id: 'easy', label: '輕鬆', cssClass: 'is-easy' },
     { id: 'just_right', label: '剛好', cssClass: 'is-just' },
@@ -60,6 +65,10 @@
       defaultWeight: active.defaultWeight,
       defaultSets: active.defaultSets || 4,
       defaultReps: active.defaultReps || 10,
+      restSeconds: Number.isFinite(Number(cfg.restSeconds)) && Number(cfg.restSeconds) > 0
+        ? Math.min(600, Math.max(5, Math.round(Number(cfg.restSeconds))))
+        : 60,
+      metricUnit: cfg.metricUnit === 'seconds' ? 'seconds' : 'reps',
       diagramType: active.diagramType,
       cues: active.cues,
       progression: active.progression,
@@ -708,6 +717,7 @@
     STORAGE_KEY,
     BACKUP_VERSION,
     VENUES,
+    METRIC_UNITS,
     RPE_OPTIONS,
     CYCLE_SLOTS,
     WORKOUT_DAYS,

@@ -91,6 +91,8 @@
         ? state.exercises.find((e) => e.id === modalState.exerciseId)
         : null;
       const defaultDayId = editing ? editing.dayId : modalState.dayId || 'day1';
+      const currentUnit = editing && editing.metricUnit === 'seconds' ? 'seconds' : 'reps';
+      const currentRestSeconds = editing && Number(editing.restSeconds) > 0 ? Number(editing.restSeconds) : 60;
 
       return `
         <div class="modal-backdrop" data-action="close-modal-backdrop">
@@ -130,18 +132,39 @@
                 </label>
               </div>
 
-              <div class="grid-2" style="grid-template-columns:repeat(3,1fr);">
+              <div class="field">
+                <span class="field-label">計量單位</span>
+                <div class="unit-toggle" role="radiogroup" aria-label="計量單位">
+                  <label class="unit-option">
+                    <input type="radio" name="metricUnit" value="reps" data-action="toggle-metric-unit" ${currentUnit === 'reps' ? 'checked' : ''} />
+                    <span>次數（下）</span>
+                  </label>
+                  <label class="unit-option">
+                    <input type="radio" name="metricUnit" value="seconds" data-action="toggle-metric-unit" ${currentUnit === 'seconds' ? 'checked' : ''} />
+                    <span>秒數（秒）</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="grid-2">
                 <label class="field">
                   <span class="field-label">預設重量(kg)</span>
                   <input type="number" step="0.5" min="0" name="defaultWeight" class="text-input tabular" value="${editing ? Number(editing.defaultWeight) : 10}" />
                 </label>
                 <label class="field">
+                  <span class="field-label">組間休息秒數（秒）</span>
+                  <input type="number" min="5" max="600" step="5" name="restSeconds" class="text-input tabular" value="${currentRestSeconds}" />
+                </label>
+              </div>
+
+              <div class="grid-2">
+                <label class="field">
                   <span class="field-label">預設組數</span>
                   <input type="number" min="1" max="12" name="defaultSets" class="text-input tabular" value="${editing ? Number(editing.defaultSets) : 4}" />
                 </label>
                 <label class="field">
-                  <span class="field-label">預設次數</span>
-                  <input type="number" min="1" max="100" name="defaultReps" class="text-input tabular" value="${editing ? Number(editing.defaultReps) : 10}" />
+                  <span class="field-label" data-reps-label>${currentUnit === 'seconds' ? '預設秒數（秒）' : '預設次數（下）'}</span>
+                  <input type="number" min="1" max="600" name="defaultReps" class="text-input tabular" value="${editing ? Number(editing.defaultReps) : 10}" />
                 </label>
               </div>
 

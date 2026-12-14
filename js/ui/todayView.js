@@ -44,6 +44,10 @@
     const overload = AnalyticsEngine.shouldSuggestOverload(logs, ex.id);
     const completedCount = sets.filter((s) => s.completed).length;
     const allDone = sets.length > 0 && completedCount === sets.length;
+    const isSeconds = ex.metricUnit === 'seconds';
+    const unitShort = isSeconds ? '秒' : '下';
+    const unitLabel = isSeconds ? '秒數' : '次數';
+    const restSeconds = Number(ex.restSeconds) > 0 ? Number(ex.restSeconds) : 60;
 
     // Representative weight for live plate formula display: latest modified/first uncompleted or first set
     const activeSet = sets.find((s) => !s.completed) || sets[0] || { weight: ex.defaultWeight };
@@ -51,7 +55,7 @@
 
     const lastHint = best.hasHistory
       ? `${ex.targetMuscle ? `${ex.targetMuscle} · ` : ''}歷史最佳 ${best.bestWeight}kg · 最高容量 ${best.bestVolume}kg`
-      : `${ex.targetMuscle ? `${ex.targetMuscle} · ` : ''}${ex.equipmentLabel || ex.venue} · ${ex.defaultSets}×${ex.defaultReps}`;
+      : `${ex.targetMuscle ? `${ex.targetMuscle} · ` : ''}${ex.equipmentLabel || ex.venue} · ${ex.defaultSets}×${ex.defaultReps}${unitShort}`;
 
     return `
       <article class="exercise-card ${allDone ? 'is-all-done' : ''}" data-exercise-id="${escapeHtml(ex.id)}">
@@ -89,7 +93,7 @@
         ${
           overload
             ? `<div class="callout callout-overload" style="flex-direction:column;align-items:flex-start;gap:6px;">
-                <div>${SVG.spark} 連續 2 次訓練皆為「輕鬆」，建議微調加重或增加次數！</div>
+                <div>${SVG.spark} 連續 2 次訓練皆為「輕鬆」，建議微調加重或增加${unitLabel}！</div>
                 ${
                   ex.progression
                     ? `<div class="row-between" style="width:100%;gap:8px;flex-wrap:wrap;">
@@ -112,9 +116,9 @@
               <div class="set-row ${set.completed ? 'is-completed' : ''}" data-set-row="${idx}">
                 <div class="set-main">
                   <div class="set-index tabular">S${idx + 1}</div>
-                  <div class="input-group">
+                  <div class="input-group input-group-weight">
                     <button type="button" class="step-btn" aria-label="減少重量" data-action="step-field" data-exercise-id="${escapeHtml(ex.id)}" data-set-index="${idx}" data-field="weight" data-delta="-1">−</button>
-                    <input type="number" step="0.5" min="0" inputmode="decimal" class="num-input tabular"
+                    <input type="number" step="0.5" min="0" inputmode="decimal" class="num-input num-input-weight tabular"
                       aria-label="重量公斤"
                       value="${Number(set.weight)}"
                       data-input-field="weight"
@@ -123,16 +127,16 @@
                     <span class="num-unit">kg</span>
                     <button type="button" class="step-btn" aria-label="增加重量" data-action="step-field" data-exercise-id="${escapeHtml(ex.id)}" data-set-index="${idx}" data-field="weight" data-delta="1">+</button>
                   </div>
-                  <div class="input-group">
-                    <button type="button" class="step-btn" aria-label="減少次數" data-action="step-field" data-exercise-id="${escapeHtml(ex.id)}" data-set-index="${idx}" data-field="reps" data-delta="-1">−</button>
-                    <input type="number" step="1" min="0" inputmode="numeric" class="num-input tabular"
-                      aria-label="次數"
+                  <div class="input-group input-group-reps">
+                    <button type="button" class="step-btn" aria-label="減少${unitLabel}" data-action="step-field" data-exercise-id="${escapeHtml(ex.id)}" data-set-index="${idx}" data-field="reps" data-delta="-1">−</button>
+                    <input type="number" step="1" min="0" inputmode="numeric" class="num-input num-input-reps tabular"
+                      aria-label="${unitLabel}"
                       value="${Number(set.reps)}"
                       data-input-field="reps"
                       data-exercise-id="${escapeHtml(ex.id)}"
                       data-set-index="${idx}" />
-                    <span class="num-unit">下</span>
-                    <button type="button" class="step-btn" aria-label="增加次數" data-action="step-field" data-exercise-id="${escapeHtml(ex.id)}" data-set-index="${idx}" data-field="reps" data-delta="1">+</button>
+                    <span class="num-unit">${unitShort}</span>
+                    <button type="button" class="step-btn" aria-label="增加${unitLabel}" data-action="step-field" data-exercise-id="${escapeHtml(ex.id)}" data-set-index="${idx}" data-field="reps" data-delta="1">+</button>
                   </div>
                   <button type="button" class="check-btn ${set.completed ? 'is-checked' : ''}"
                     aria-label="打勾完成第 ${idx + 1} 組"
@@ -170,10 +174,15 @@
         </div>
 
         <div class="set-actions-row">
-          <button type="button" class="btn btn-ghost btn-sm" data-action="add-set" data-exercise-id="${escapeHtml(ex.id)}">
-            ${SVG.plus} 新增一組
-          </button>
-          <span class="small muted">目標 ${ex.defaultSets} 組 × ${ex.defaultReps} 下</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="add-set" data-exercise-id="${escapeHtml(ex.id)}">
+              ${SVG.plus} 新增一組
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="open-edit-exercise" data-exercise-id="${escapeHtml(ex.id)}">
+              編輯設定
+            </button>
+          </div>
+          <span class="small muted">目標 ${ex.defaultSets} 組 × ${ex.defaultReps} ${unitShort} · 休 ${restSeconds} 秒</span>
         </div>
       </article>
     `;

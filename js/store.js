@@ -255,6 +255,10 @@
         defaultWeight: Math.max(0, Number(payload.defaultWeight) || 0),
         defaultSets: Math.max(1, Number(payload.defaultSets) || 4),
         defaultReps: Math.max(1, Number(payload.defaultReps) || 10),
+        restSeconds: Number.isFinite(Number(payload.restSeconds)) && Number(payload.restSeconds) > 0
+          ? Math.min(600, Math.max(5, Math.round(Number(payload.restSeconds))))
+          : 60,
+        metricUnit: payload.metricUnit === 'seconds' ? 'seconds' : 'reps',
         imageUrl: (payload.imageUrl || '').trim(),
         youtubeUrl: (payload.youtubeUrl || '').trim(),
         cues: (payload.cues || '').trim(),

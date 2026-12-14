@@ -75,6 +75,10 @@
             defaultWeight: Math.max(0, Number(e.defaultWeight) || 0),
             defaultSets: Math.max(1, Number(e.defaultSets) || 4),
             defaultReps: Math.max(1, Number(e.defaultReps) || 10),
+            restSeconds: Number.isFinite(Number(e.restSeconds)) && Number(e.restSeconds) > 0
+              ? Math.min(600, Math.max(5, Math.round(Number(e.restSeconds))))
+              : 60,
+            metricUnit: e.metricUnit === 'seconds' ? 'seconds' : 'reps',
             diagramType: e.diagramType || (activeVariant ? activeVariant.diagramType : def ? def.diagramType : 'bench_press'),
             variants,
             progression: e.progression || (activeVariant ? activeVariant.progression : def ? def.progression : null),

@@ -175,4 +175,46 @@ test('Storage export and import validation round-trips cleanly and rejects inval
   assert.equal(bad.ok, false);
 });
 
+// 6. Per-exercise restSeconds & metricUnit Checks
+test('Constants and Storage handle default and custom restSeconds & metricUnit', () => {
+  for (const ex of Constants.INITIAL_EXERCISES) {
+    assert.equal(ex.restSeconds, 60, `${ex.code} should default restSeconds to 60`);
+    assert.equal(ex.metricUnit, 'reps', `${ex.code} should default metricUnit to reps`);
+  }
+
+  // Legacy data missing restSeconds/metricUnit should backfill to 60 and 'reps'
+  const legacyRaw = {
+    exercises: [
+      { id: 'legacy-1', dayId: 'day1', name: 'Legacy Curl', venue: '啞鈴' },
+      { id: 'custom-plank', dayId: 'day2', name: '棒式支撐', venue: '徒手', restSeconds: 90, metricUnit: 'seconds' },
+      { id: 'clamped-low', dayId: 'day3', name: 'Clamp Low', venue: '徒手', restSeconds: 1, metricUnit: 'invalid' },
+      { id: 'clamped-high', dayId: 'day4', name: 'Clamp High', venue: '徒手', restSeconds: 999 }
+    ],
+    logs: [],
+    cycle: { currentSlotIndex: 0, cycleNumber: 1, slotScheduledDate: '2026-12-05' }
+  };
+
+  const normalized = Storage.normalizeState(legacyRaw, '2026-12-05');
+  const legacy = normalized.exercises.find((e) => e.id === 'legacy-1');
+  const plank = normalized.exercises.find((e) => e.id === 'custom-plank');
+  const low = normalized.exercises.find((e) => e.id === 'clamped-low');
+  const high = normalized.exercises.find((e) => e.id === 'clamped-high');
+
+  assert.equal(legacy.restSeconds, 60);
+  assert.equal(legacy.metricUnit, 'reps');
+  assert.equal(plank.restSeconds, 90);
+  assert.equal(plank.metricUnit, 'seconds');
+  assert.equal(low.restSeconds, 5);
+  assert.equal(low.metricUnit, 'reps');
+  assert.equal(high.restSeconds, 600);
+
+  // Export/import round-trip preserves custom restSeconds and metricUnit
+  const json = Storage.exportBackupJson(normalized);
+  const reimported = Storage.parseAndValidateBackup(json, '2026-12-05');
+  assert.equal(reimported.ok, true);
+  const rePlank = reimported.state.exercises.find((e) => e.id === 'custom-plank');
+  assert.equal(rePlank.restSeconds, 90);
+  assert.equal(rePlank.metricUnit, 'seconds');
+});
+
 console.log(`\nAll ${passed} test suites passed.`);
