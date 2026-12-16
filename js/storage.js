@@ -28,9 +28,14 @@
     if (!raw || typeof raw !== 'object') return base;
 
     if (raw.settings && typeof raw.settings === 'object') {
+      const rawVol = Number(raw.settings.soundVolume);
       base.settings = {
         defaultRestSeconds: Math.min(600, Math.max(10, Number(raw.settings.defaultRestSeconds) || 60)),
         soundEnabled: raw.settings.soundEnabled !== false,
+        soundVolume: Number.isFinite(rawVol) && rawVol > 0
+          ? Math.min(1, Math.max(0.1, Math.round(rawVol * 100) / 100))
+          : 0.9,
+        countdownBeepEnabled: raw.settings.countdownBeepEnabled !== false,
         vibrateEnabled: raw.settings.vibrateEnabled !== false,
         autoWakeLockDuringWorkout: raw.settings.autoWakeLockDuringWorkout !== false
       };

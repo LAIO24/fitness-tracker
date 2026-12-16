@@ -8,6 +8,7 @@ const PlateEngine = require('../plateEngine.js');
 const CycleEngine = require('../cycleEngine.js');
 const AnalyticsEngine = require('../analyticsEngine.js');
 const Storage = require('../storage.js');
+const TimerAudio = require('../timerAudio.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -215,6 +216,146 @@ test('Constants and Storage handle default and custom restSeconds & metricUnit',
   const rePlank = reimported.state.exercises.find((e) => e.id === 'custom-plank');
   assert.equal(rePlank.restSeconds, 90);
   assert.equal(rePlank.metricUnit, 'seconds');
+});
+
+// 7. TimerAudio & Sound Settings Checks
+test('Constants and Storage normalize soundVolume and countdownBeepEnabled cleanly', () => {
+  assert.equal(Constants.DEFAULT_SETTINGS.soundVolume, 0.9);
+  assert.equal(Constants.DEFAULT_SETTINGS.countdownBeepEnabled, true);
+
+  const legacy = Storage.normalizeState(
+    {
+      settings: { defaultRestSeconds: 75, soundEnabled: true },
+      exercises: [],
+      logs: [],
+      cycle: { currentSlotIndex: 0, cycleNumber: 1, slotScheduledDate: '2026-12-16' }
+    },
+    '2026-12-16'
+  );
+  assert.equal(legacy.settings.soundVolume, 0.9);
+  assert.equal(legacy.settings.countdownBeepEnabled, true);
+
+  const custom = Storage.normalizeState(
+    {
+      settings: { soundVolume: 1.5, countdownBeepEnabled: false },
+      exercises: [],
+      logs: [],
+      cycle: { currentSlotIndex: 0, cycleNumber: 1, slotScheduledDate: '2026-12-16' }
+    },
+    '2026-12-16'
+  );
+  assert.equal(custom.settings.soundVolume, 1);
+  assert.equal(custom.settings.countdownBeepEnabled, false);
+
+  const roundTrip = Storage.parseAndValidateBackup(Storage.exportBackupJson(custom), '2026-12-16');
+  assert.equal(roundTrip.ok, true);
+  assert.equal(roundTrip.state.settings.soundVolume, 1);
+  assert.equal(roundTrip.state.settings.countdownBeepEnabled, false);
+});
+
+test('TimerAudio exports alert constants and testAlert drives Web Audio + multi-pulse vibrate', () => {
+  assert.deepEqual(TimerAudio.FINISH_VIBRATE_PATTERN, [300, 120, 300, 120, 500]);
+  assert.equal(TimerAudio.FINISH_NOTES.length, 3);
+  assert.deepEqual(
+    TimerAudio.FINISH_NOTES.map((n) => [n.freq, n.duration]),
+    [
+      [880, 0.18],
+      [880, 0.18],
+      [1175, 0.45]
+    ]
+  );
+  assert.deepEqual(TimerAudio.WARNING_NOTE, { freq: 660, duration: 0.1 });
+
+  const prevWindow = globalThis.window;
+  const origVibrate = navigator.vibrate;
+  const createdOscs = [];
+  const createdFilters = [];
+  const createdGains = [];
+  const vibrateCalls = [];
+  let resumed = false;
+
+  class MockAudioContext {
+    constructor() {
+      this.state = 'suspended';
+      this.currentTime = 10;
+      this.destination = { id: 'dest' };
+    }
+    resume() {
+      resumed = true;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    createBuffer() {
+      return {};
+    }
+    createBufferSource() {
+      return { buffer: null, connect() {}, start() {} };
+    }
+    createOscillator() {
+      const osc = {
+        type: 'sine',
+        frequency: { setValueAtTime(v) { osc.freq = v; } },
+        connect() {},
+        start() {},
+        stop() {}
+      };
+      createdOscs.push(osc);
+      return osc;
+    }
+    createBiquadFilter() {
+      const filter = {
+        type: 'lowpass',
+        frequency: { setValueAtTime(v) { filter.freq = v; } },
+        Q: { setValueAtTime(v) { filter.q = v; } },
+        connect() {}
+      };
+      createdFilters.push(filter);
+      return filter;
+    }
+    createGain() {
+      const ramps = [];
+      const g = {
+        ramps,
+        gain: {
+          setValueAtTime(v) { ramps.push(v); },
+          linearRampToValueAtTime(v) { ramps.push(v); },
+          exponentialRampToValueAtTime(v) { ramps.push(v); }
+        },
+        connect() {}
+      };
+      createdGains.push(g);
+      return g;
+    }
+  }
+
+  try {
+    globalThis.window = { AudioContext: MockAudioContext };
+    Object.defineProperty(navigator, 'vibrate', {
+      configurable: true,
+      value: (pattern) => {
+        vibrateCalls.push(pattern);
+        return true;
+      }
+    });
+
+    const timer = TimerAudio.createRestTimerController({
+      getSettings: () => ({ soundEnabled: true, soundVolume: 0.9, countdownBeepEnabled: true, vibrateEnabled: true })
+    });
+
+    timer.testAlert();
+    assert.equal(resumed, true);
+    assert.equal(createdOscs.length, 3);
+    assert.equal(createdFilters.length, 3);
+    assert.ok(createdOscs.every((o) => o.type === 'square'));
+    assert.deepEqual(createdOscs.map((o) => o.freq), [880, 880, 1175]);
+    assert.ok(createdGains.every((g) => Math.max(...g.ramps) >= 0.85));
+    assert.deepEqual(vibrateCalls, [[300, 120, 300, 120, 500]]);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (origVibrate === undefined) delete navigator.vibrate;
+    else Object.defineProperty(navigator, 'vibrate', { configurable: true, value: origVibrate });
+  }
 });
 
 console.log(`\nAll ${passed} test suites passed.`);

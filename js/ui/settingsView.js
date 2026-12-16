@@ -6,6 +6,7 @@
   function renderSettingsView(store, wakeLockState) {
     const state = store.getState();
     const s = state.settings;
+    const soundVolumePct = Math.round((Number(s.soundVolume) > 0 ? Number(s.soundVolume) : 0.9) * 100);
     const wlText = !wakeLockState.supported
       ? '此瀏覽器不支援 Wake Lock API'
       : wakeLockState.active
@@ -41,18 +42,41 @@
         <label class="row-between" style="cursor:pointer;">
           <div>
             <div style="font-weight:700;">倒數結束音效提醒</div>
-            <div class="small muted">組間休息歸零時播放三聲提示音</div>
+            <div class="small muted">組間休息歸零時播放高穿透力三連音（逼－逼－逼！）</div>
           </div>
           <input type="checkbox" ${s.soundEnabled ? 'checked' : ''} data-setting-toggle="soundEnabled" style="width:22px;height:22px;accent-color:var(--volt);" />
         </label>
 
         <label class="row-between" style="cursor:pointer;">
           <div>
+            <div style="font-weight:700;">最後 3 秒倒數預告音</div>
+            <div class="small muted">倒數剩下 3、2、1 秒時各發出一次短促預告音</div>
+          </div>
+          <input type="checkbox" ${s.countdownBeepEnabled !== false ? 'checked' : ''} data-setting-toggle="countdownBeepEnabled" style="width:22px;height:22px;accent-color:var(--volt);" />
+        </label>
+
+        <label class="field">
+          <div class="row-between">
+            <span class="field-label" style="color:var(--text);font-size:14px;">提示音量</span>
+            <span class="small tabular" style="color:var(--volt);font-weight:800;" data-volume-label>${soundVolumePct}%</span>
+          </div>
+          <input type="range" min="10" max="100" step="5" value="${soundVolumePct}"
+            class="volume-slider"
+            aria-label="提示音量"
+            data-setting-range="soundVolume" />
+        </label>
+
+        <label class="row-between" style="cursor:pointer;">
+          <div>
             <div style="font-weight:700;">倒數結束震動提醒</div>
-            <div class="small muted">支援震動的行動裝置會同步震動</div>
+            <div class="small muted">倒數歸零時觸發多段長震動（支援震動之行動裝置）</div>
           </div>
           <input type="checkbox" ${s.vibrateEnabled ? 'checked' : ''} data-setting-toggle="vibrateEnabled" style="width:22px;height:22px;accent-color:var(--volt);" />
         </label>
+
+        <button type="button" class="btn btn-secondary btn-block" data-action="test-timer-alert">
+          🔊 測試休息提示音
+        </button>
 
         <label class="row-between" style="cursor:pointer;">
           <div>

@@ -283,6 +283,7 @@
       }
 
       if (action === 'toggle-set') {
+        timer.unlockAudio();
         const exId = target.dataset.exerciseId;
         const setIdx = Number(target.dataset.setIndex);
         const checked = store.toggleSetCompleted(exId, setIdx);
@@ -407,6 +408,19 @@
         return;
       }
 
+      if (action === 'test-timer-alert') {
+        timer.unlockAudio();
+        timer.testAlert();
+        const s = store.getState().settings;
+        const pct = Math.round((Number(s.soundVolume) || 0.9) * 100);
+        showToast(
+          s.soundEnabled !== false
+            ? `已播放休息提示音（音量 ${pct}%）`
+            : `已試聽提示音（音量 ${pct}%，提醒：音效開關目前關閉）`
+        );
+        return;
+      }
+
       if (action === 'export-json') {
         const json = Storage.exportBackupJson(store.getState());
         const blob = new Blob([json], { type: 'application/json' });
@@ -451,6 +465,14 @@
         const val = Math.max(0, Number(target.value) || 0);
         store.updateSetField(exId, setIdx, field, val, true);
         updateDraftLiveDisplay(exId, field === 'weight' ? val : undefined);
+        return;
+      }
+      if (target.dataset.settingRange === 'soundVolume') {
+        const pct = Math.min(100, Math.max(10, Number(target.value) || 90));
+        const vol = Math.round(pct) / 100;
+        const labelEl = appEl.querySelector('[data-volume-label]');
+        if (labelEl) labelEl.textContent = `${pct}%`;
+        store.updateSettings({ soundVolume: vol }, true);
       }
     });
 
@@ -486,6 +508,13 @@
 
       if (target.dataset.settingToggle) {
         store.updateSettings({ [target.dataset.settingToggle]: target.checked });
+        return;
+      }
+
+      if (target.dataset.settingRange === 'soundVolume') {
+        const pct = Math.min(100, Math.max(10, Number(target.value) || 90));
+        const vol = Math.round(pct) / 100;
+        store.updateSettings({ soundVolume: vol });
         return;
       }
 

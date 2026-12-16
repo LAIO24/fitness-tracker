@@ -47,6 +47,8 @@
   const DEFAULT_SETTINGS = {
     defaultRestSeconds: 60,
     soundEnabled: true,
+    soundVolume: 0.9,
+    countdownBeepEnabled: true,
     vibrateEnabled: true,
     autoWakeLockDuringWorkout: true
   };

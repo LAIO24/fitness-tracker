@@ -290,9 +290,9 @@
       return true;
     }
 
-    function updateSettings(patch) {
+    function updateSettings(patch, silent) {
       state.settings = { ...state.settings, ...patch };
-      persistAndNotify(false);
+      persistAndNotify(Boolean(silent));
     }
 
     function replaceState(newState) {
