@@ -174,12 +174,15 @@
         </div>
 
         <div class="set-actions-row">
-          <div style="display:flex;gap:6px;align-items:center;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-ghost btn-sm" data-action="add-set" data-exercise-id="${escapeHtml(ex.id)}">
               ${SVG.plus} 新增一組
             </button>
             <button type="button" class="btn btn-ghost btn-sm" data-action="open-edit-exercise" data-exercise-id="${escapeHtml(ex.id)}">
               編輯設定
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="sync-exercise-draft" data-exercise-id="${escapeHtml(ex.id)}">
+              🔄 套用設定
             </button>
           </div>
           <span class="small muted">目標 ${ex.defaultSets} 組 × ${ex.defaultReps} ${unitShort} · 休 ${restSeconds} 秒</span>
@@ -268,8 +271,13 @@
           <span class="badge badge-volt">今日排定課表</span>
           <span class="badge badge-muted tabular">第 ${vm.cycle.cycleNumber} 輪 · ${escapeHtml(today)}</span>
         </div>
-        <h1 class="hero-title">${escapeHtml(daySlot.title)}</h1>
-        <p class="muted" style="margin:0;">${escapeHtml(daySlot.subtitle)} · 下一步：${escapeHtml(vm.nextSlot.title)}</p>
+        <div class="row-between" style="align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
+          <h1 class="hero-title" style="margin:0;">${escapeHtml(daySlot.title)}</h1>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="sync-all-draft">
+            🔄 同步全部設定
+          </button>
+        </div>
+        <p class="muted" style="margin:4px 0 0;">${escapeHtml(daySlot.subtitle)} · 下一步：${escapeHtml(vm.nextSlot.title)}</p>
         ${renderCycleStrip(vm.cycle.currentSlotIndex)}
         <div class="progress-wrap">
           <div class="progress-meta tabular">

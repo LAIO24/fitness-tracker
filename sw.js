@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iron-cycle-v7';
+const CACHE_NAME = 'iron-cycle-v8';
 const ASSETS = [
   './',
   './index.html',

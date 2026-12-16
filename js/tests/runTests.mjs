@@ -9,6 +9,7 @@ const CycleEngine = require('../cycleEngine.js');
 const AnalyticsEngine = require('../analyticsEngine.js');
 const Storage = require('../storage.js');
 const TimerAudio = require('../timerAudio.js');
+const Store = require('../store.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -355,6 +356,129 @@ test('TimerAudio exports alert constants and testAlert drives Web Audio + multi-
     else globalThis.window = prevWindow;
     if (origVibrate === undefined) delete navigator.vibrate;
     else Object.defineProperty(navigator, 'vibrate', { configurable: true, value: origVibrate });
+  }
+});
+
+// 8. Smart Draft Sync & Manual Sync Checks
+test('Store.syncDraftEntryWithExercise updates uncompleted sets, adjusts length, and protects completed sets', () => {
+  // Growing sets with completed sets preserved
+  const entryGrow = {
+    exerciseId: 'ex-1-1',
+    venue: '啞鈴',
+    sets: [
+      { weight: 14, reps: 10, rpe: 'easy', completed: true },
+      { weight: 14, reps: 10, rpe: 'just_right', completed: false }
+    ]
+  };
+  const statsGrow = Store.syncDraftEntryWithExercise(entryGrow, {
+    venue: '健身房',
+    defaultWeight: 42.5,
+    defaultSets: 4,
+    defaultReps: 8
+  });
+  assert.equal(entryGrow.venue, '健身房');
+  assert.equal(entryGrow.sets.length, 4);
+  assert.deepEqual(entryGrow.sets[0], { weight: 14, reps: 10, rpe: 'easy', completed: true });
+  assert.deepEqual(entryGrow.sets[1], { weight: 42.5, reps: 8, rpe: 'just_right', completed: false });
+  assert.deepEqual(entryGrow.sets[2], { weight: 42.5, reps: 8, rpe: 'just_right', completed: false });
+  assert.deepEqual(entryGrow.sets[3], { weight: 42.5, reps: 8, rpe: 'just_right', completed: false });
+  assert.equal(statsGrow.preservedCompleted, 1);
+  assert.equal(statsGrow.added, 2);
+
+  // Shrinking sets removes tail uncompleted sets but never deletes completed sets
+  const entryShrink = {
+    exerciseId: 'ex-1-1',
+    venue: '啞鈴',
+    sets: [
+      { weight: 12, reps: 10, rpe: 'just_right', completed: true },
+      { weight: 12, reps: 10, rpe: 'just_right', completed: false },
+      { weight: 12, reps: 10, rpe: 'failure', completed: true },
+      { weight: 12, reps: 10, rpe: 'just_right', completed: false }
+    ]
+  };
+  const statsShrink = Store.syncDraftEntryWithExercise(entryShrink, {
+    venue: '啞鈴',
+    defaultWeight: 16,
+    defaultSets: 2,
+    defaultReps: 12
+  });
+  assert.equal(entryShrink.sets.length, 2);
+  assert.equal(entryShrink.sets[0].completed, true);
+  assert.equal(entryShrink.sets[0].weight, 12);
+  assert.equal(entryShrink.sets[1].completed, true);
+  assert.equal(entryShrink.sets[1].weight, 12);
+  assert.equal(statsShrink.removed, 2);
+  assert.equal(statsShrink.preservedCompleted, 2);
+});
+
+test('Store.updateExercise, syncExerciseInDraft, and syncAllExercisesInDraft persist synced draft to localStorage', () => {
+  const prevLS = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+
+  try {
+    const store = Store.createStore();
+    const draft = store.getOrCreateDraftForDay('day1');
+    assert.ok(draft.exercises.length >= 2);
+
+    const exId1 = draft.exercises[0].exerciseId;
+    const exId2 = draft.exercises[1].exerciseId;
+
+    // Complete set 0 on exId1 and tweak set 1 manually
+    store.toggleSetCompleted(exId1, 0);
+    store.updateSetField(exId1, 0, 'weight', 20, true);
+    store.updateSetField(exId1, 1, 'weight', 99, true);
+
+    // Tutorial-only update should NOT touch manually edited draft sets
+    const tutRes = store.updateExercise(exId1, { youtubeUrl: 'https://youtu.be/dQw4w9WgXcQ', cues: 'New cue' });
+    assert.equal(tutRes.draftSynced, false);
+    assert.equal(store.getState().activeDraft.exercises[0].sets[1].weight, 99);
+
+    // Template update auto-syncs uncompleted sets + length while preserving completed set 0
+    const editRes = store.updateExercise(exId1, {
+      defaultWeight: 18,
+      defaultSets: 5,
+      defaultReps: 12,
+      metricUnit: 'seconds'
+    });
+    assert.equal(editRes.updated, true);
+    assert.equal(editRes.draftSynced, true);
+
+    const syncedEntry1 = store.getState().activeDraft.exercises[0];
+    assert.equal(syncedEntry1.sets.length, 5);
+    assert.equal(syncedEntry1.sets[0].completed, true);
+    assert.equal(syncedEntry1.sets[0].weight, 20);
+    assert.equal(syncedEntry1.sets[1].weight, 18);
+    assert.equal(syncedEntry1.sets[1].reps, 12);
+    assert.equal(syncedEntry1.sets[4].weight, 18);
+
+    // Verify persisted in localStorage
+    const saved = JSON.parse(globalThis.localStorage.getItem(Constants.STORAGE_KEY));
+    assert.equal(saved.activeDraft.exercises[0].sets.length, 5);
+    assert.equal(saved.activeDraft.exercises[0].sets[1].weight, 18);
+
+    // Manual drift on exId1 and exId2, then test single sync & full-day sync
+    store.updateSetField(exId1, 2, 'reps', 99, true);
+    store.updateSetField(exId2, 0, 'weight', 77, true);
+
+    const singleSync = store.syncExerciseInDraft(exId1);
+    assert.equal(singleSync.synced, true);
+    assert.equal(store.getState().activeDraft.exercises[0].sets[2].reps, 12);
+    assert.equal(store.getState().activeDraft.exercises[1].sets[0].weight, 77);
+
+    const allSync = store.syncAllExercisesInDraft();
+    assert.equal(allSync.syncedCount, draft.exercises.length);
+    const ex2 = store.getState().exercises.find((e) => e.id === exId2);
+    assert.equal(store.getState().activeDraft.exercises[1].sets[0].weight, ex2.defaultWeight);
+    // Completed set 0 on exId1 still preserved after syncAllExercisesInDraft
+    assert.equal(store.getState().activeDraft.exercises[0].sets[0].weight, 20);
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
   }
 });
 

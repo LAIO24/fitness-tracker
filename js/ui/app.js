@@ -382,6 +382,26 @@
         return;
       }
 
+      if (action === 'sync-exercise-draft') {
+        const res = store.syncExerciseInDraft(target.dataset.exerciseId);
+        if (res && res.synced) {
+          showToast('✅ 已同步最新課表設定');
+        }
+        return;
+      }
+
+      if (action === 'sync-all-draft') {
+        if (window.confirm('確定要將今日所有動作「尚未打勾」的組數與預設值同步為最新設定嗎？（已完成組數會保留）')) {
+          const res = store.syncAllExercisesInDraft();
+          if (res && res.syncedCount > 0) {
+            showToast(`✅ 已同步全部 ${res.syncedCount} 個動作的最新課表設定`);
+          } else {
+            showToast('目前沒有可同步的課表動作');
+          }
+        }
+        return;
+      }
+
       if (action === 'delete-exercise') {
         if (window.confirm('確定要刪除此自訂動作嗎？（既有歷史紀錄仍會保留）')) {
           store.deleteExercise(target.dataset.exerciseId);
@@ -597,15 +617,15 @@
           showToast('請輸入動作名稱');
           return;
         }
+        uiState.modal = null;
         if (exId) {
           delete payload.dayId;
-          store.updateExercise(exId, payload);
-          showToast('已更新動作設定');
+          const syncRes = store.updateExercise(exId, payload);
+          showToast(syncRes && syncRes.draftSynced ? '✅ 已同步最新課表設定' : '✅ 已更新動作設定');
         } else {
           store.addCustomExercise(payload);
-          showToast('已新增自訂動作');
+          showToast('✅ 已新增自訂動作');
         }
-        uiState.modal = null;
         render();
       }
     });

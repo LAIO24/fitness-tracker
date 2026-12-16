@@ -1,10 +1,63 @@
 (function (root) {
   'use strict';
 
-  const Constants = root.IronCycle.Constants;
-  const CycleEngine = root.IronCycle.CycleEngine;
-  const AnalyticsEngine = root.IronCycle.AnalyticsEngine;
-  const Storage = root.IronCycle.Storage;
+  const Constants =
+    (root.IronCycle && root.IronCycle.Constants) ||
+    (typeof require !== 'undefined' ? require('./constants.js') : null);
+  const CycleEngine =
+    (root.IronCycle && root.IronCycle.CycleEngine) ||
+    (typeof require !== 'undefined' ? require('./cycleEngine.js') : null);
+  const AnalyticsEngine =
+    (root.IronCycle && root.IronCycle.AnalyticsEngine) ||
+    (typeof require !== 'undefined' ? require('./analyticsEngine.js') : null);
+  const Storage =
+    (root.IronCycle && root.IronCycle.Storage) ||
+    (typeof require !== 'undefined' ? require('./storage.js') : null);
+
+  function syncDraftEntryWithExercise(entry, ex) {
+    const targetWeight = Math.max(0, Number(ex.defaultWeight) || 0);
+    const targetSets = Math.max(1, Math.round(Number(ex.defaultSets) || 4));
+    const targetReps = Math.max(1, Math.round(Number(ex.defaultReps) || 10));
+
+    entry.venue = ex.venue || entry.venue || '啞鈴';
+    if (!Array.isArray(entry.sets)) {
+      entry.sets = [];
+    }
+
+    let updatedUncompleted = 0;
+    let preservedCompleted = 0;
+    let added = 0;
+    let removed = 0;
+
+    for (const set of entry.sets) {
+      if (set && set.completed) {
+        preservedCompleted += 1;
+      } else if (set) {
+        set.weight = targetWeight;
+        set.reps = targetReps;
+        updatedUncompleted += 1;
+      }
+    }
+
+    while (entry.sets.length < targetSets) {
+      entry.sets.push({
+        weight: targetWeight,
+        reps: targetReps,
+        rpe: 'just_right',
+        completed: false
+      });
+      added += 1;
+    }
+
+    for (let i = entry.sets.length - 1; i >= 0 && entry.sets.length > targetSets; i -= 1) {
+      if (!entry.sets[i] || !entry.sets[i].completed) {
+        entry.sets.splice(i, 1);
+        removed += 1;
+      }
+    }
+
+    return { updatedUncompleted, added, removed, preservedCompleted };
+  }
 
   function createStore() {
     let state = Storage.loadState(CycleEngine.formatDateLocal());
@@ -236,9 +289,69 @@
 
     function updateExercise(exerciseId, patch) {
       const ex = state.exercises.find((e) => e.id === exerciseId);
-      if (!ex) return;
+      if (!ex) return { updated: false, draftSynced: false };
       Object.assign(ex, patch);
+
+      if (ex.variants && ex.variants[ex.venue]) {
+        const variant = ex.variants[ex.venue];
+        const variantKeys = ['name', 'equipmentLabel', 'defaultWeight', 'defaultSets', 'defaultReps', 'cues'];
+        for (const key of variantKeys) {
+          if (patch && key in patch) {
+            variant[key] = patch[key];
+          }
+        }
+      }
+
+      const shouldSyncDraft =
+        patch &&
+        ('defaultWeight' in patch ||
+          'defaultSets' in patch ||
+          'defaultReps' in patch ||
+          'venue' in patch ||
+          'metricUnit' in patch);
+
+      let draftSynced = false;
+      if (shouldSyncDraft && state.activeDraft && Array.isArray(state.activeDraft.exercises)) {
+        const entry = state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId);
+        if (entry) {
+          syncDraftEntryWithExercise(entry, ex);
+          draftSynced = true;
+        }
+      }
+
       persistAndNotify(false);
+      return { updated: true, draftSynced };
+    }
+
+    function syncExerciseInDraft(exerciseId) {
+      const ex = state.exercises.find((e) => e.id === exerciseId);
+      const entry =
+        state.activeDraft && Array.isArray(state.activeDraft.exercises)
+          ? state.activeDraft.exercises.find((e) => e.exerciseId === exerciseId)
+          : null;
+      if (!ex || !entry) return { synced: false };
+      const stats = syncDraftEntryWithExercise(entry, ex);
+      persistAndNotify(false);
+      return { synced: true, ...stats };
+    }
+
+    function syncAllExercisesInDraft() {
+      if (!state.activeDraft || !Array.isArray(state.activeDraft.exercises)) {
+        return { syncedCount: 0, preservedCompleted: 0 };
+      }
+      let syncedCount = 0;
+      let preservedCompleted = 0;
+      for (const entry of state.activeDraft.exercises) {
+        const ex = state.exercises.find((e) => e.id === entry.exerciseId);
+        if (!ex) continue;
+        const stats = syncDraftEntryWithExercise(entry, ex);
+        syncedCount += 1;
+        preservedCompleted += stats.preservedCompleted;
+      }
+      if (syncedCount > 0) {
+        persistAndNotify(false);
+      }
+      return { syncedCount, preservedCompleted };
     }
 
     function addCustomExercise(payload) {
@@ -321,6 +434,8 @@
       undoPostpone,
       trainNextEarly,
       updateExercise,
+      syncExerciseInDraft,
+      syncAllExercisesInDraft,
       addCustomExercise,
       deleteExercise,
       updateSettings,
@@ -329,6 +444,12 @@
     };
   }
 
+  const Store = { createStore, syncDraftEntryWithExercise };
+
   root.IronCycle = root.IronCycle || {};
-  root.IronCycle.Store = { createStore };
+  root.IronCycle.Store = Store;
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = Store;
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
