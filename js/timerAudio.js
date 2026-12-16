@@ -11,16 +11,57 @@
 
   const FINISH_VIBRATE_PATTERN = [300, 120, 300, 120, 500];
 
+  // Valid 0.25s 8kHz 8-bit unsigned mono silent PCM WAV (2000 samples of 0x80)
+  const SILENT_WAV_DATA_URI =
+    'data:audio/wav;base64,' +
+    'UklGRvQHAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YdAH' +
+    'AACA' +
+    'gICA'.repeat(666) +
+    'gA==';
+
   function clampVolume(val) {
     const num = Number(val);
     if (!Number.isFinite(num) || num <= 0) return 0.9;
     return Math.min(1, Math.max(0.1, num));
   }
 
+  function getNotificationPermission() {
+    if (typeof Notification === 'undefined') return 'unsupported';
+    return Notification.permission || 'default';
+  }
+
+  function requestNotificationPermission() {
+    if (typeof Notification === 'undefined') {
+      return Promise.resolve('unsupported');
+    }
+    if (Notification.permission && Notification.permission !== 'default') {
+      return Promise.resolve(Notification.permission);
+    }
+    if (typeof Notification.requestPermission !== 'function') {
+      return Promise.resolve('unsupported');
+    }
+    try {
+      let callbackResult = null;
+      const maybePromise = Notification.requestPermission((perm) => {
+        callbackResult = perm;
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        return maybePromise.catch(() => getNotificationPermission());
+      }
+      return Promise.resolve(callbackResult || getNotificationPermission());
+    } catch {
+      return Promise.resolve(getNotificationPermission());
+    }
+  }
+
   function createRestTimerController(options) {
     const opts = options || {};
     let audioCtx = null;
     let audioUnlocked = false;
+    let silentAudio = null;
+    let keepAliveActive = false;
+    let stopSilentTimeoutId = null;
+    let notificationPrompted = false;
     let intervalId = null;
     let totalSeconds = 60;
     let remainingSeconds = 0;
@@ -59,6 +100,130 @@
           // Ignore unlock errors on restricted contexts
         }
       }
+    }
+
+    function getSilentAudio() {
+      if (silentAudio) return silentAudio;
+      let el = null;
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        el = document.createElement('audio');
+        if (el && el.style) el.style.display = 'none';
+        if (el && typeof el.setAttribute === 'function') {
+          el.setAttribute('playsinline', '');
+          el.setAttribute('aria-hidden', 'true');
+        }
+        if (document.body && typeof document.body.appendChild === 'function') {
+          try {
+            document.body.appendChild(el);
+          } catch {
+            // Ignore append errors in mock environments
+          }
+        }
+      } else if (typeof Audio !== 'undefined') {
+        el = new Audio();
+      }
+      if (!el) return null;
+      el.src = SILENT_WAV_DATA_URI;
+      el.loop = true;
+      el.preload = 'auto';
+      el.volume = 0.01;
+      el.playsInline = true;
+      silentAudio = el;
+      return silentAudio;
+    }
+
+    function startSilentKeepAlive() {
+      if (stopSilentTimeoutId) {
+        clearTimeout(stopSilentTimeoutId);
+        stopSilentTimeoutId = null;
+      }
+      const audio = getSilentAudio();
+      if (!audio || typeof audio.play !== 'function') return;
+      keepAliveActive = true;
+      try {
+        const res = audio.play();
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore playback errors
+      }
+    }
+
+    function stopSilentKeepAlive(delayMs) {
+      if (stopSilentTimeoutId) {
+        clearTimeout(stopSilentTimeoutId);
+        stopSilentTimeoutId = null;
+      }
+      const pauseNow = () => {
+        stopSilentTimeoutId = null;
+        keepAliveActive = false;
+        if (!silentAudio) return;
+        try {
+          if (typeof silentAudio.pause === 'function') silentAudio.pause();
+          silentAudio.currentTime = 0;
+        } catch {
+          // Ignore pause errors
+        }
+      };
+      if (delayMs > 0) {
+        stopSilentTimeoutId = setTimeout(pauseNow, delayMs);
+      } else {
+        pauseNow();
+      }
+    }
+
+    function showSystemNotification(title, body) {
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+        return Promise.resolve(false);
+      }
+      const notifOptions = {
+        body: body || '準備開始下一組訓練',
+        icon: './icons/icon-192.png',
+        badge: './icons/icon-192.png',
+        tag: 'iron-cycle-rest-done',
+        renotify: true,
+        vibrate: FINISH_VIBRATE_PATTERN
+      };
+
+      const fallbackNewNotification = () => {
+        try {
+          const notif = new Notification(title, notifOptions);
+          if (notif) {
+            notif.onclick = () => {
+              try {
+                if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+                  window.focus();
+                }
+                if (typeof notif.close === 'function') notif.close();
+              } catch {
+                // Ignore focus/close errors
+              }
+            };
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.serviceWorker &&
+        typeof navigator.serviceWorker.getRegistration === 'function'
+      ) {
+        return navigator.serviceWorker
+          .getRegistration()
+          .then((reg) => {
+            if (reg && typeof reg.showNotification === 'function') {
+              return reg.showNotification(title, notifOptions).then(() => true);
+            }
+            return fallbackNewNotification();
+          })
+          .catch(() => fallbackNewNotification());
+      }
+
+      return Promise.resolve(fallbackNewNotification());
     }
 
     function withRunningContext(fn) {
@@ -162,6 +327,11 @@
       }
     }
 
+    function computeRemainingSeconds() {
+      if (!running) return finished ? 0 : remainingSeconds;
+      return Math.max(0, Math.ceil((endTimeMs - Date.now()) / 1000));
+    }
+
     function tick() {
       if (!running) return;
       const msLeft = endTimeMs - Date.now();
@@ -183,9 +353,18 @@
         remainingSeconds = 0;
         lastWarningSecond = null;
         stopInterval();
+
         const cfg = typeof opts.getSettings === 'function' ? opts.getSettings() : {};
-        if (cfg.soundEnabled !== false) playFinishAlert(cfg.soundVolume);
+        const soundOn = cfg.soundEnabled !== false;
+        if (soundOn) playFinishAlert(cfg.soundVolume);
         if (cfg.vibrateEnabled !== false) vibrate(FINISH_VIBRATE_PATTERN);
+        stopSilentKeepAlive(soundOn ? 1200 : 0);
+
+        if (cfg.notificationsEnabled !== false && typeof document !== 'undefined' && document.hidden === true) {
+          const body = label ? `準備開始下一組訓練（${label}）` : '準備開始下一組訓練';
+          showSystemNotification('⏱️ 休息結束！', body);
+        }
+
         if (typeof opts.onComplete === 'function') opts.onComplete(getState());
         emit();
       }
@@ -193,6 +372,13 @@
 
     function start(seconds, exerciseLabel) {
       unlockAudio();
+      startSilentKeepAlive();
+      const cfg = typeof opts.getSettings === 'function' ? opts.getSettings() : {};
+      if (cfg.notificationsEnabled !== false && getNotificationPermission() === 'default' && !notificationPrompted) {
+        notificationPrompted = true;
+        requestNotificationPermission().catch(() => {});
+      }
+
       const secs = Math.max(5, Math.round(Number(seconds) || 60));
       totalSeconds = secs;
       remainingSeconds = secs;
@@ -217,7 +403,7 @@
       }
       endTimeMs = Math.max(Date.now() + 1000, endTimeMs + deltaSeconds * 1000);
       totalSeconds = Math.max(5, totalSeconds + deltaSeconds);
-      if (Math.ceil((endTimeMs - Date.now()) / 1000) > 3) {
+      if (computeRemainingSeconds() > 3) {
         lastWarningSecond = null;
       }
       tick();
@@ -230,6 +416,7 @@
       remainingSeconds = 0;
       lastWarningSecond = null;
       stopInterval();
+      stopSilentKeepAlive(0);
       emit();
     }
 
@@ -248,7 +435,9 @@
         running,
         finished,
         totalSeconds,
-        remainingSeconds,
+        remainingSeconds: running ? computeRemainingSeconds() : remainingSeconds,
+        endTimeMs,
+        keepAliveActive,
         label
       };
     }
@@ -258,6 +447,17 @@
         if (document.visibilityState === 'visible' && running) {
           unlockAudio();
           tick();
+          emit();
+        }
+      });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', () => {
+        if (running) {
+          unlockAudio();
+          tick();
+          emit();
         }
       });
     }
@@ -268,6 +468,10 @@
       dismiss,
       unlockAudio,
       testAlert,
+      tick,
+      showSystemNotification,
+      getNotificationPermission,
+      requestNotificationPermission,
       getState
     };
   }
@@ -276,7 +480,10 @@
     createRestTimerController,
     FINISH_NOTES,
     WARNING_NOTE,
-    FINISH_VIBRATE_PATTERN
+    FINISH_VIBRATE_PATTERN,
+    SILENT_WAV_DATA_URI,
+    getNotificationPermission,
+    requestNotificationPermission
   };
 
   root.IronCycle = root.IronCycle || {};

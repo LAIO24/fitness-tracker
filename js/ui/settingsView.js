@@ -2,11 +2,29 @@
   'use strict';
 
   const { escapeHtml } = root.IronCycle.UI.Icons;
+  const TimerAudio = root.IronCycle.TimerAudio;
 
   function renderSettingsView(store, wakeLockState) {
     const state = store.getState();
     const s = state.settings;
     const soundVolumePct = Math.round((Number(s.soundVolume) > 0 ? Number(s.soundVolume) : 0.9) * 100);
+    const notifPerm = TimerAudio.getNotificationPermission();
+    const notifDesc =
+      notifPerm === 'granted'
+        ? '已授權：切換其他 App 或背景倒數歸零時彈出頂部通知橫幅'
+        : notifPerm === 'denied'
+          ? '已被瀏覽器封鎖，請至瀏覽器網站設定開啟通知權限'
+          : notifPerm === 'unsupported'
+            ? '此瀏覽器目前不支援系統通知（iOS 請先加入主畫面）'
+            : '尚未授權：授權後即使切換至其他 App，倒數結束仍會彈出提醒';
+    const notifBtnLabel =
+      notifPerm === 'granted'
+        ? '🔔 測試系統通知橫幅'
+        : notifPerm === 'denied'
+          ? '🔕 通知權限已被封鎖'
+          : notifPerm === 'unsupported'
+            ? '不支援系統通知'
+            : '🔔 開啟背景系統通知';
     const wlText = !wakeLockState.supported
       ? '此瀏覽器不支援 Wake Lock API'
       : wakeLockState.active
@@ -77,6 +95,24 @@
         <button type="button" class="btn btn-secondary btn-block" data-action="test-timer-alert">
           🔊 測試休息提示音
         </button>
+
+        <div class="divider"></div>
+
+        <label class="row-between" style="cursor:pointer;">
+          <div>
+            <div style="font-weight:700;">背景系統通知提醒</div>
+            <div class="small muted">${escapeHtml(notifDesc)}</div>
+          </div>
+          <input type="checkbox" ${s.notificationsEnabled !== false ? 'checked' : ''} data-setting-toggle="notificationsEnabled" style="width:22px;height:22px;accent-color:var(--volt);" />
+        </label>
+
+        <button type="button" class="btn btn-secondary btn-block"
+          data-action="request-notification-permission"
+          ${notifPerm === 'denied' || notifPerm === 'unsupported' ? 'disabled style="opacity:0.6;cursor:not-allowed;"' : ''}>
+          ${escapeHtml(notifBtnLabel)}
+        </button>
+
+        <div class="divider"></div>
 
         <label class="row-between" style="cursor:pointer;">
           <div>

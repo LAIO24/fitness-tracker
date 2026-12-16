@@ -36,6 +36,7 @@
           ? Math.min(1, Math.max(0.1, Math.round(rawVol * 100) / 100))
           : 0.9,
         countdownBeepEnabled: raw.settings.countdownBeepEnabled !== false,
+        notificationsEnabled: raw.settings.notificationsEnabled !== false,
         vibrateEnabled: raw.settings.vibrateEnabled !== false,
         autoWakeLockDuringWorkout: raw.settings.autoWakeLockDuringWorkout !== false
       };

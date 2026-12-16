@@ -49,6 +49,7 @@
     soundEnabled: true,
     soundVolume: 0.9,
     countdownBeepEnabled: true,
+    notificationsEnabled: true,
     vibrateEnabled: true,
     autoWakeLockDuringWorkout: true
   };

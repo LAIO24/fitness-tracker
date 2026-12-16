@@ -482,4 +482,143 @@ test('Store.updateExercise, syncExerciseInDraft, and syncAllExercisesInDraft per
   }
 });
 
+// 9. Background Keep-Alive, Absolute Timestamp & Notification Checks
+test('Constants and Storage preserve notificationsEnabled setting', () => {
+  assert.equal(Constants.DEFAULT_SETTINGS.notificationsEnabled, true);
+
+  const normalizedOff = Storage.normalizeState(
+    {
+      settings: { notificationsEnabled: false },
+      exercises: [],
+      logs: [],
+      cycle: { currentSlotIndex: 0, cycleNumber: 1, slotScheduledDate: '2026-12-16' }
+    },
+    '2026-12-16'
+  );
+  assert.equal(normalizedOff.settings.notificationsEnabled, false);
+
+  const roundTrip = Storage.parseAndValidateBackup(Storage.exportBackupJson(normalizedOff), '2026-12-16');
+  assert.equal(roundTrip.ok, true);
+  assert.equal(roundTrip.state.settings.notificationsEnabled, false);
+});
+
+test('TimerAudio.SILENT_WAV_DATA_URI is a valid 8kHz mono 8-bit silent WAV', () => {
+  assert.ok(TimerAudio.SILENT_WAV_DATA_URI.startsWith('data:audio/wav;base64,'));
+  const b64 = TimerAudio.SILENT_WAV_DATA_URI.slice('data:audio/wav;base64,'.length);
+  const buf = Buffer.from(b64, 'base64');
+  assert.equal(buf.length, 2044);
+  assert.equal(buf.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(buf.readUInt32LE(4), 2036);
+  assert.equal(buf.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(buf.toString('ascii', 12, 16), 'fmt ');
+  assert.equal(buf.readUInt16LE(20), 1); // PCM
+  assert.equal(buf.readUInt16LE(22), 1); // mono
+  assert.equal(buf.readUInt32LE(24), 8000); // 8000Hz
+  assert.equal(buf.readUInt16LE(34), 8); // 8-bit
+  assert.equal(buf.toString('ascii', 36, 40), 'data');
+  assert.equal(buf.readUInt32LE(40), 2000);
+  for (let i = 44; i < buf.length; i += 1) {
+    assert.equal(buf[i], 0x80);
+  }
+});
+
+test('TimerAudio uses absolute endTimeMs, silent WAV loop keep-alive, and background notifications', () => {
+  const prevAudio = globalThis.Audio;
+  const prevNotification = globalThis.Notification;
+  const prevDocument = globalThis.document;
+  const prevDateNow = Date.now;
+
+  let nowMs = 1_700_000_000_000;
+  Date.now = () => nowMs;
+
+  let playCalls = 0;
+  let pauseCalls = 0;
+  let lastAudioEl = null;
+  const sentNotifs = [];
+
+  class MockAudio {
+    constructor() {
+      this.src = '';
+      this.loop = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      lastAudioEl = this;
+    }
+    play() {
+      playCalls += 1;
+      return Promise.resolve();
+    }
+    pause() {
+      pauseCalls += 1;
+    }
+  }
+
+  class MockNotification {
+    constructor(title, opts) {
+      sentNotifs.push({ title, opts });
+    }
+  }
+  MockNotification.permission = 'granted';
+
+  try {
+    globalThis.Audio = MockAudio;
+    globalThis.Notification = MockNotification;
+    globalThis.document = {
+      hidden: false,
+      visibilityState: 'visible',
+      addEventListener() {}
+    };
+
+    const timer = TimerAudio.createRestTimerController({
+      getSettings: () => ({
+        soundEnabled: false,
+        vibrateEnabled: false,
+        notificationsEnabled: true
+      })
+    });
+
+    // 1) Start sets absolute endTimeMs and starts silent keep-alive loop
+    timer.start(30, '平胸啞鈴臥推');
+    assert.equal(playCalls, 1);
+    assert.equal(lastAudioEl.loop, true);
+    assert.equal(lastAudioEl.src, TimerAudio.SILENT_WAV_DATA_URI);
+    assert.equal(timer.getState().endTimeMs, nowMs + 30_000);
+
+    // 2) Simulated freeze for 20s -> real remaining seconds reflects wall-clock elapsed time
+    nowMs += 20_000;
+    assert.equal(timer.getState().remainingSeconds, 10);
+
+    // 3) Dismiss immediately stops silent keep-alive
+    timer.dismiss();
+    assert.equal(pauseCalls, 1);
+    assert.equal(timer.getState().keepAliveActive, false);
+
+    // 4) Background finish (document.hidden = true) pauses keep-alive & sends system notification
+    timer.start(10, '深蹲');
+    assert.equal(playCalls, 2);
+    globalThis.document.hidden = true;
+    nowMs += 10_000;
+    timer.tick();
+    assert.equal(pauseCalls, 2);
+    assert.equal(sentNotifs.length, 1);
+    assert.equal(sentNotifs[0].title, '⏱️ 休息結束！');
+    assert.ok(sentNotifs[0].opts.body.includes('準備開始下一組訓練'));
+
+    // 5) Foreground finish (document.hidden = false) should NOT send redundant notification
+    globalThis.document.hidden = false;
+    timer.start(10, '深蹲');
+    nowMs += 10_000;
+    timer.tick();
+    assert.equal(sentNotifs.length, 1);
+  } finally {
+    Date.now = prevDateNow;
+    if (prevAudio === undefined) delete globalThis.Audio;
+    else globalThis.Audio = prevAudio;
+    if (prevNotification === undefined) delete globalThis.Notification;
+    else globalThis.Notification = prevNotification;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});
+
 console.log(`\nAll ${passed} test suites passed.`);

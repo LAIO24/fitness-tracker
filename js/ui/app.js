@@ -441,6 +441,21 @@
         return;
       }
 
+      if (action === 'request-notification-permission') {
+        const perm = await TimerAudio.requestNotificationPermission();
+        if (perm === 'granted') {
+          store.updateSettings({ notificationsEnabled: true });
+          await timer.showSystemNotification('⏱️ 休息結束！', '準備開始下一組訓練（通知測試成功）');
+          showToast('✅ 已開啟系統通知，背景倒數結束將彈出提醒');
+        } else if (perm === 'denied') {
+          showToast('通知權限已被封鎖，請至瀏覽器網站設定開啟');
+          render();
+        } else {
+          showToast('目前瀏覽器不支援系統通知（iOS 請先加入主畫面後開啟）');
+        }
+        return;
+      }
+
       if (action === 'export-json') {
         const json = Storage.exportBackupJson(store.getState());
         const blob = new Blob([json], { type: 'application/json' });
