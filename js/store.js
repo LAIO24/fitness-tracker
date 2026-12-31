@@ -269,6 +269,185 @@
       return { logRecord, prSummary };
     }
 
+    function createBackfillDraftForDay(date, dayId) {
+      const dayExercises = state.exercises.filter((e) => e.dayId === dayId);
+      return {
+        date,
+        dayId,
+        exercises: dayExercises.map((ex) => ({
+          exerciseId: ex.id,
+          venue: ex.venue,
+          sets: AnalyticsEngine.getLastExerciseTemplate(state.logs, ex, ex.venue)
+        }))
+      };
+    }
+
+    function getLogsByDate(date) {
+      return (state.logs || []).filter((l) => l.date === date);
+    }
+
+    function findBackfillConflicts(date, exerciseIds) {
+      const idSet = new Set(exerciseIds || []);
+      const conflicts = [];
+      for (const log of state.logs || []) {
+        if (log.date !== date) continue;
+        for (const entry of log.exercises || []) {
+          if (idSet.has(entry.exerciseId)) {
+            const ex = state.exercises.find((e) => e.id === entry.exerciseId);
+            conflicts.push({
+              logId: log.id,
+              dayId: log.dayId,
+              exerciseId: entry.exerciseId,
+              exerciseName: entry.name || (ex ? ex.name : entry.exerciseId),
+              isBackfilled: Boolean(log.isBackfilled),
+              existingSetsCount: (entry.sets || []).filter((s) => s && s.completed).length,
+              existingVolume: Number(entry.volume) || 0
+            });
+          }
+        }
+      }
+      return conflicts;
+    }
+
+    function buildLoggedExerciseEntry(entry) {
+      const ex = state.exercises.find((e) => e.id === entry.exerciseId);
+      const normalizedSets = (entry.sets || []).map((s) => ({
+        weight: Math.max(0, Number(s.weight) || 0),
+        reps: Math.max(0, Number(s.reps) || 0),
+        rpe: s.rpe || 'just_right',
+        completed: Boolean(s.completed)
+      }));
+      const metrics = AnalyticsEngine.computeExerciseMetrics(normalizedSets);
+      return {
+        exerciseId: entry.exerciseId,
+        name: ex ? ex.name : entry.name || entry.exerciseId,
+        venue: entry.venue || (ex ? ex.venue : '啞鈴'),
+        sets: normalizedSets,
+        volume: metrics.volume,
+        maxWeight: metrics.maxWeight,
+        completedSets: metrics.completedSets,
+        overallRpe: metrics.overallRpe,
+        isWeightPR: false,
+        isVolumePR: false
+      };
+    }
+
+    function saveBackfillWorkout({ date, dayId, exercises, conflictMode = 'replace' }) {
+      if (!date || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return null;
+      }
+
+      const validEntries = (exercises || [])
+        .map(buildLoggedExerciseEntry)
+        .filter((e) => e.completedSets > 0);
+      if (validEntries.length === 0) {
+        return null;
+      }
+
+      const resolvedDayId =
+        dayId ||
+        (state.exercises.find((e) => e.id === validEntries[0].exerciseId)?.dayId) ||
+        'day1';
+
+      let targetLog = null;
+
+      if (conflictMode === 'replace') {
+        const incomingIds = new Set(validEntries.map((e) => e.exerciseId));
+        // Update existing entry in-place if found on same date, and remove duplicates across other logs on same date
+        const updatedExerciseIds = new Set();
+        for (const log of state.logs) {
+          if (log.date !== date) continue;
+          const nextExercises = [];
+          for (const existing of log.exercises || []) {
+            if (incomingIds.has(existing.exerciseId)) {
+              if (!updatedExerciseIds.has(existing.exerciseId)) {
+                const replacement = validEntries.find((v) => v.exerciseId === existing.exerciseId);
+                if (replacement) {
+                  nextExercises.push(replacement);
+                  updatedExerciseIds.add(existing.exerciseId);
+                  log.isBackfilled = true;
+                  if (!targetLog) targetLog = log;
+                }
+              }
+              // Skip duplicate occurrences on the same date
+            } else {
+              nextExercises.push(existing);
+            }
+          }
+          log.exercises = nextExercises;
+        }
+        // Remove any logs on that date that became empty
+        state.logs = state.logs.filter((l) => Array.isArray(l.exercises) && l.exercises.length > 0);
+
+        const remainingEntries = validEntries.filter((v) => !updatedExerciseIds.has(v.exerciseId));
+        if (remainingEntries.length > 0) {
+          // If there's already a log on the same date & dayId, append non-conflicting exercises into it
+          const sameDayLog = state.logs.find((l) => l.date === date && l.dayId === resolvedDayId);
+          if (sameDayLog) {
+            sameDayLog.exercises.push(...remainingEntries);
+            sameDayLog.isBackfilled = true;
+            if (!targetLog) targetLog = sameDayLog;
+          } else {
+            const newLog = {
+              id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              date,
+              completedAt: new Date().toISOString(),
+              dayId: resolvedDayId,
+              cycleNumber: state.cycle.cycleNumber,
+              isBackfilled: true,
+              totalVolume: 0,
+              exercises: remainingEntries
+            };
+            state.logs.push(newLog);
+            if (!targetLog) targetLog = newLog;
+          }
+        }
+      } else {
+        // 'append': always create a separate new log record
+        const newLog = {
+          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          date,
+          completedAt: new Date().toISOString(),
+          dayId: resolvedDayId,
+          cycleNumber: state.cycle.cycleNumber,
+          isBackfilled: true,
+          totalVolume: 0,
+          exercises: validEntries
+        };
+        state.logs.push(newLog);
+        targetLog = newLog;
+      }
+
+      // Recalculate all logs chronologically so PR badges and totalVolume stay accurate
+      // IMPORTANT: Do NOT modify state.cycle or state.activeDraft
+      state.logs = AnalyticsEngine.recalculateAllLogs(state.logs);
+      const savedLog = (targetLog && state.logs.find((l) => l.id === targetLog.id)) || targetLog;
+      const prSummary = savedLog
+        ? (savedLog.exercises || [])
+            .filter((e) => e.isWeightPR || e.isVolumePR)
+            .map((e) => ({
+              exerciseId: e.exerciseId,
+              name: e.name,
+              isWeightPR: e.isWeightPR,
+              isVolumePR: e.isVolumePR,
+              maxWeight: e.maxWeight,
+              volume: e.volume
+            }))
+        : [];
+
+      persistAndNotify(false);
+      return { logRecord: savedLog, prSummary, mode: conflictMode };
+    }
+
+    function deleteLog(logId) {
+      const idx = state.logs.findIndex((l) => l.id === logId);
+      if (idx === -1) return false;
+      state.logs.splice(idx, 1);
+      state.logs = AnalyticsEngine.recalculateAllLogs(state.logs);
+      persistAndNotify(false);
+      return true;
+    }
+
     function postponeToday() {
       const today = CycleEngine.formatDateLocal();
       state.cycle = CycleEngine.postponeTodayToRest(state.cycle, today);
@@ -430,6 +609,11 @@
       switchExerciseVenue,
       applyProgressionExercise,
       completeActiveWorkout,
+      createBackfillDraftForDay,
+      getLogsByDate,
+      findBackfillConflicts,
+      saveBackfillWorkout,
+      deleteLog,
       postponeToday,
       undoPostpone,
       trainNextEarly,

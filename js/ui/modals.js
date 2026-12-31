@@ -191,21 +191,22 @@
     if (modalState.type === 'workout-summary') {
       const { logRecord, prSummary } = modalState.result;
       const dayMeta = Constants.WORKOUT_DAYS.find((d) => d.id === logRecord.dayId);
+      const isBackfilled = Boolean(logRecord.isBackfilled);
       return `
         <div class="modal-backdrop" data-action="close-modal-backdrop">
           <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="完訓摘要">
             <div class="modal-header">
-              <h3 class="modal-title">訓練完成！</h3>
+              <h3 class="modal-title">${isBackfilled ? '補登完成！' : '訓練完成！'}</h3>
               <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" aria-label="關閉">${SVG.close}</button>
             </div>
             <div class="stat-tile">
-              <div class="stat-label">${escapeHtml(dayMeta ? dayMeta.title : logRecord.dayId)} · 總訓練容量</div>
+              <div class="stat-label">${escapeHtml(dayMeta ? dayMeta.title : logRecord.dayId)}${isBackfilled ? ` (${escapeHtml(logRecord.date)})` : ''} · 總訓練容量</div>
               <div class="stat-value tabular">${logRecord.totalVolume} kg</div>
             </div>
             ${
               prSummary.length > 0
                 ? `<div class="callout callout-pr" style="flex-direction:column;align-items:flex-start;">
-                    <div>${SVG.trophy} 本次突破個人紀錄 (PR)：</div>
+                    <div>${SVG.trophy} ${isBackfilled ? '此紀錄達成個人紀錄 (PR)：' : '本次突破個人紀錄 (PR)：'}</div>
                     ${prSummary
                       .map(
                         (p) =>
@@ -213,9 +214,166 @@
                       )
                       .join('')}
                   </div>`
-                : `<p class="muted small" style="margin:0;">本次訓練已寫入成長資料庫，系統已自動推進至下一個循環日程。</p>`
+                : `<p class="muted small" style="margin:0;">${
+                    isBackfilled
+                      ? '補登紀錄已寫入成長資料庫（不影響今日做 2 休 1 循環進度），並已自動重算 PR 與圖表。'
+                      : '本次訓練已寫入成長資料庫，系統已自動推進至下一個循環日程。'
+                  }</p>`
             }
             <button type="button" class="btn btn-primary btn-block" data-action="close-modal">太棒了</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (modalState.type === 'backfill-form') {
+      const CycleEngine = root.IronCycle.CycleEngine;
+      const today = CycleEngine.formatDateLocal();
+      const defaultDate = modalState.date || CycleEngine.addDays(today, -1);
+      const mode = modalState.mode === 'template' ? 'template' : 'single';
+      const selectedEx =
+        state.exercises.find((e) => e.id === modalState.exerciseId) || state.exercises[0];
+      const unitLabel = selectedEx && selectedEx.metricUnit === 'seconds' ? '秒數（秒）' : '次數（下）';
+      const defaultDayId = modalState.dayId || 'day1';
+
+      return `
+        <div class="modal-backdrop" data-action="close-modal-backdrop">
+          <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="補打／補登過去訓練">
+            <div class="modal-header">
+              <h3 class="modal-title">補打／補登過去訓練</h3>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" aria-label="關閉">${SVG.close}</button>
+            </div>
+
+            <div class="segmented" style="width:100%;justify-content:stretch;">
+              <button type="button" class="segmented-btn ${mode === 'single' ? 'is-active' : ''}" style="flex:1;"
+                data-action="switch-backfill-mode" data-mode="single">單筆快速補登</button>
+              <button type="button" class="segmented-btn ${mode === 'template' ? 'is-active' : ''}" style="flex:1;"
+                data-action="switch-backfill-mode" data-mode="template">套用課表範本</button>
+            </div>
+
+            ${
+              mode === 'single'
+                ? `<form data-form="save-single-backfill" style="display:flex;flex-direction:column;gap:10px;">
+                    <label class="field">
+                      <span class="field-label">補登日期</span>
+                      <input type="date" name="date" max="${escapeHtml(today)}" value="${escapeHtml(defaultDate)}" required class="text-input tabular" />
+                    </label>
+
+                    <label class="field">
+                      <span class="field-label">選擇動作</span>
+                      <select name="exerciseId" class="select-input" data-action="backfill-select-exercise">
+                        ${state.exercises
+                          .map(
+                            (ex) =>
+                              `<option value="${escapeHtml(ex.id)}" ${selectedEx && ex.id === selectedEx.id ? 'selected' : ''}>${escapeHtml(ex.code)} ${escapeHtml(ex.name)} (${escapeHtml(ex.venue)})</option>`
+                          )
+                          .join('')}
+                      </select>
+                    </label>
+
+                    <div class="grid-2">
+                      <label class="field">
+                        <span class="field-label">場地模式</span>
+                        <select name="venue" class="select-input">
+                          ${Constants.VENUES.map(
+                            (v) => `<option value="${escapeHtml(v)}" ${(selectedEx ? selectedEx.venue : '啞鈴') === v ? 'selected' : ''}>${escapeHtml(v)}</option>`
+                          ).join('')}
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span class="field-label">組數</span>
+                        <input type="number" min="1" max="20" name="setsCount" class="text-input tabular" value="${selectedEx ? Number(selectedEx.defaultSets) : 4}" required />
+                      </label>
+                    </div>
+
+                    <div class="grid-2">
+                      <label class="field">
+                        <span class="field-label">重量 (kg)</span>
+                        <input type="number" step="0.5" min="0" name="weight" class="text-input tabular" value="${selectedEx ? Number(selectedEx.defaultWeight) : 10}" required />
+                      </label>
+                      <label class="field">
+                        <span class="field-label" data-backfill-reps-label>${unitLabel}</span>
+                        <input type="number" min="1" max="600" name="reps" class="text-input tabular" value="${selectedEx ? Number(selectedEx.defaultReps) : 10}" required />
+                      </label>
+                    </div>
+
+                    <div class="field">
+                      <span class="field-label">整體體感</span>
+                      <div class="unit-toggle" role="radiogroup" aria-label="體感標記">
+                        ${Constants.RPE_OPTIONS.map(
+                          (opt) => `
+                          <label class="unit-option">
+                            <input type="radio" name="rpe" value="${escapeHtml(opt.id)}" ${opt.id === 'just_right' ? 'checked' : ''} />
+                            <span>${escapeHtml(opt.label)}</span>
+                          </label>
+                        `
+                        ).join('')}
+                      </div>
+                    </div>
+
+                    <div class="grid-2">
+                      <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+                      <button type="submit" class="btn btn-primary">寫入補登紀錄</button>
+                    </div>
+                  </form>`
+                : `<form data-form="apply-template-backfill" style="display:flex;flex-direction:column;gap:10px;">
+                    <label class="field">
+                      <span class="field-label">補登日期</span>
+                      <input type="date" name="date" max="${escapeHtml(today)}" value="${escapeHtml(defaultDate)}" required class="text-input tabular" />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">選擇課表範本</span>
+                      <select name="dayId" class="select-input">
+                        ${Constants.WORKOUT_DAYS.map(
+                          (d) => `<option value="${escapeHtml(d.id)}" ${d.id === defaultDayId ? 'selected' : ''}>${escapeHtml(d.title)}（${escapeHtml(d.subtitle)}）</option>`
+                        ).join('')}
+                      </select>
+                    </label>
+                    <p class="muted small" style="margin:0;">將帶入該課表所有動作，可自由修改各組重量、次數／秒數並打勾後儲存，不會影響目前循環進度。</p>
+                    <div class="grid-2">
+                      <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+                      <button type="submit" class="btn btn-primary">帶入課表開始補登</button>
+                    </div>
+                  </form>`
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    if (modalState.type === 'backfill-conflict') {
+      const { payload, conflicts } = modalState;
+      return `
+        <div class="modal-backdrop" data-action="close-modal-backdrop">
+          <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="同日同動作重複確認">
+            <div class="modal-header">
+              <h3 class="modal-title">偵測到同日重複動作</h3>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" aria-label="關閉">${SVG.close}</button>
+            </div>
+            <p class="small" style="margin:0;">
+              <strong class="tabular">${escapeHtml(payload.date)}</strong> 已有下列動作的紀錄，請選擇處理方式：
+            </p>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              ${conflicts
+                .map(
+                  (c) => `
+                <div class="small" style="background:var(--surface-2);padding:8px 10px;border-radius:10px;display:flex;justify-content:space-between;gap:8px;">
+                  <strong>${escapeHtml(c.exerciseName)}</strong>
+                  <span class="muted tabular">原有 ${c.existingSetsCount} 組 · ${c.existingVolume} kg</span>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <button type="button" class="btn btn-primary btn-block" data-action="resolve-backfill-conflict" data-conflict-mode="replace">
+                合併／覆蓋該日紀錄（推薦，避免重複帳）
+              </button>
+              <button type="button" class="btn btn-secondary btn-block" data-action="resolve-backfill-conflict" data-conflict-mode="append">
+                新增為另一筆紀錄
+              </button>
+              <button type="button" class="btn btn-ghost btn-block" data-action="close-modal">取消</button>
+            </div>
           </div>
         </div>
       `;

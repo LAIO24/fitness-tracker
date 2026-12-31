@@ -23,12 +23,50 @@
     const store = Store.createStore();
     const uiState = {
       activeTab: 'today',
+      selectedDate: CycleEngine.formatDateLocal(),
+      backfillDraft: null,
       programDayFilter: 'day1',
       chartExerciseId: null,
       chartMetric: 'maxWeight',
       chartPointIndex: null,
       modal: null
     };
+
+    function getCurrentEditableDraft() {
+      const today = CycleEngine.formatDateLocal();
+      if (
+        uiState.activeTab === 'today' &&
+        uiState.selectedDate < today &&
+        uiState.backfillDraft &&
+        uiState.backfillDraft.date === uiState.selectedDate
+      ) {
+        return { isBackfill: true, draft: uiState.backfillDraft };
+      }
+      return { isBackfill: false, draft: store.getState().activeDraft };
+    }
+
+    function commitBackfillPayload(payload, clearBackfillDraft) {
+      const exerciseIds = (payload.exercises || []).map((e) => e.exerciseId);
+      const conflicts = store.findBackfillConflicts(payload.date, exerciseIds);
+      if (conflicts.length > 0) {
+        uiState.modal = {
+          type: 'backfill-conflict',
+          payload,
+          conflicts,
+          clearBackfillDraft: Boolean(clearBackfillDraft)
+        };
+        render();
+        return;
+      }
+      const res = store.saveBackfillWorkout({ ...payload, conflictMode: 'replace' });
+      if (clearBackfillDraft) {
+        uiState.backfillDraft = null;
+      }
+      if (res) {
+        uiState.modal = { type: 'workout-summary', result: res };
+        render();
+      }
+    }
 
     function showToast(msg) {
       const el = document.createElement('div');
@@ -111,7 +149,7 @@
     function render() {
       let bodyHtml = '';
       if (uiState.activeTab === 'today') {
-        bodyHtml = renderTodayView(store);
+        bodyHtml = renderTodayView(store, uiState);
       } else if (uiState.activeTab === 'programs') {
         bodyHtml = renderProgramsView(store, uiState);
       } else if (uiState.activeTab === 'analytics') {
@@ -171,7 +209,7 @@
 
     function updateDraftLiveDisplay(exerciseId, weightForPlate) {
       const state = store.getState();
-      const draft = state.activeDraft;
+      const { draft } = getCurrentEditableDraft();
       if (!draft) return;
       const entry = draft.exercises.find((e) => e.exerciseId === exerciseId);
       if (entry) {
@@ -241,6 +279,115 @@
         return;
       }
 
+      if (action === 'shift-view-date') {
+        const today = CycleEngine.formatDateLocal();
+        const delta = Number(target.dataset.delta) || 0;
+        const nextDate = CycleEngine.addDays(uiState.selectedDate || today, delta);
+        uiState.selectedDate = nextDate > today ? today : nextDate;
+        uiState.backfillDraft = null;
+        render();
+        return;
+      }
+
+      if (action === 'reset-view-date') {
+        uiState.selectedDate = CycleEngine.formatDateLocal();
+        uiState.backfillDraft = null;
+        render();
+        return;
+      }
+
+      if (action === 'goto-date-view') {
+        const date = target.dataset.date;
+        if (date) {
+          uiState.selectedDate = date;
+          uiState.activeTab = 'today';
+          uiState.backfillDraft = null;
+          render();
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }
+        return;
+      }
+
+      if (action === 'load-backfill-template') {
+        const date = target.dataset.date || uiState.selectedDate;
+        const dayId = target.dataset.dayId || 'day1';
+        uiState.backfillDraft = store.createBackfillDraftForDay(date, dayId);
+        render();
+        return;
+      }
+
+      if (action === 'cancel-backfill-draft') {
+        uiState.backfillDraft = null;
+        render();
+        return;
+      }
+
+      if (action === 'open-backfill-modal') {
+        const today = CycleEngine.formatDateLocal();
+        uiState.modal = {
+          type: 'backfill-form',
+          mode: target.dataset.mode || 'single',
+          date: target.dataset.date || CycleEngine.addDays(today, -1)
+        };
+        render();
+        return;
+      }
+
+      if (action === 'switch-backfill-mode') {
+        if (uiState.modal && uiState.modal.type === 'backfill-form') {
+          uiState.modal.mode = target.dataset.mode === 'template' ? 'template' : 'single';
+          render();
+        }
+        return;
+      }
+
+      if (action === 'finish-backfill') {
+        const draft = uiState.backfillDraft;
+        if (!draft) return;
+        const completedExercises = draft.exercises.filter((e) => e.sets.some((s) => s.completed));
+        if (completedExercises.length === 0) {
+          showToast('請至少打勾完成 1 組後再儲存！');
+          return;
+        }
+        commitBackfillPayload(
+          {
+            date: draft.date,
+            dayId: draft.dayId,
+            exercises: completedExercises
+          },
+          true
+        );
+        return;
+      }
+
+      if (action === 'resolve-backfill-conflict') {
+        if (uiState.modal?.type === 'backfill-conflict') {
+          const { payload, clearBackfillDraft } = uiState.modal;
+          const conflictMode = target.dataset.conflictMode === 'append' ? 'append' : 'replace';
+          const res = store.saveBackfillWorkout({ ...payload, conflictMode });
+          if (clearBackfillDraft) {
+            uiState.backfillDraft = null;
+          }
+          if (res) {
+            uiState.modal = { type: 'workout-summary', result: res };
+            render();
+          } else {
+            uiState.modal = null;
+            render();
+          }
+        }
+        return;
+      }
+
+      if (action === 'delete-log') {
+        if (window.confirm('確定要刪除此筆訓練紀錄嗎？刪除後將自動重算 PR 與成長圖表。')) {
+          if (store.deleteLog(target.dataset.logId)) {
+            showToast('已刪除訓練紀錄並重算統計');
+          }
+        }
+        return;
+      }
+
       if (action === 'select-program-day') {
         uiState.programDayFilter = target.dataset.dayId;
         render();
@@ -248,6 +395,22 @@
       }
 
       if (action === 'switch-venue') {
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill && draft) {
+          const exId = target.dataset.exerciseId;
+          const newVenue = target.dataset.venue;
+          const entry = draft.exercises.find((e) => e.exerciseId === exId);
+          const ex = store.getState().exercises.find((e) => e.id === exId);
+          if (entry && ex) {
+            entry.venue = newVenue;
+            const anyCompleted = entry.sets.some((s) => s.completed);
+            if (!anyCompleted) {
+              entry.sets = AnalyticsEngine.getLastExerciseTemplate(store.getState().logs, ex, newVenue);
+            }
+            render();
+          }
+          return;
+        }
         store.switchExerciseVenue(target.dataset.exerciseId, target.dataset.venue);
         return;
       }
@@ -264,11 +427,17 @@
         const setIdx = Number(target.dataset.setIndex);
         const field = target.dataset.field;
         const delta = Number(target.dataset.delta);
-        const draft = store.getState().activeDraft;
+        const { isBackfill, draft } = getCurrentEditableDraft();
         const entry = draft?.exercises.find((e) => e.exerciseId === exId);
         const curVal = Number(entry?.sets[setIdx]?.[field]) || 0;
         const nextVal = Math.max(0, Math.round((curVal + delta) * 10) / 10);
-        store.updateSetField(exId, setIdx, field, nextVal, true);
+        if (isBackfill) {
+          if (entry && entry.sets[setIdx]) {
+            entry.sets[setIdx][field] = nextVal;
+          }
+        } else {
+          store.updateSetField(exId, setIdx, field, nextVal, true);
+        }
 
         const inputGroup = target.closest('.input-group');
         const card = target.closest('.exercise-card');
@@ -283,9 +452,18 @@
       }
 
       if (action === 'toggle-set') {
-        timer.unlockAudio();
         const exId = target.dataset.exerciseId;
         const setIdx = Number(target.dataset.setIndex);
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill) {
+          const entry = draft?.exercises.find((e) => e.exerciseId === exId);
+          if (entry && entry.sets[setIdx]) {
+            entry.sets[setIdx].completed = !entry.sets[setIdx].completed;
+            render();
+          }
+          return;
+        }
+        timer.unlockAudio();
         const checked = store.toggleSetCompleted(exId, setIdx);
         if (checked) {
           const state = store.getState();
@@ -300,6 +478,16 @@
       }
 
       if (action === 'set-rpe') {
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill) {
+          const entry = draft?.exercises.find((e) => e.exerciseId === target.dataset.exerciseId);
+          const setIdx = Number(target.dataset.setIndex);
+          if (entry && entry.sets[setIdx]) {
+            entry.sets[setIdx].rpe = target.dataset.rpe;
+            render();
+          }
+          return;
+        }
         store.updateSetField(
           target.dataset.exerciseId,
           Number(target.dataset.setIndex),
@@ -311,11 +499,36 @@
       }
 
       if (action === 'add-set') {
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill) {
+          const entry = draft?.exercises.find((e) => e.exerciseId === target.dataset.exerciseId);
+          if (entry) {
+            const last = entry.sets[entry.sets.length - 1] || { weight: 10, reps: 10, rpe: 'just_right' };
+            entry.sets.push({
+              weight: Number(last.weight) || 0,
+              reps: Number(last.reps) || 10,
+              rpe: last.rpe || 'just_right',
+              completed: false
+            });
+            render();
+          }
+          return;
+        }
         store.addSetToDraft(target.dataset.exerciseId);
         return;
       }
 
       if (action === 'remove-set') {
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill) {
+          const entry = draft?.exercises.find((e) => e.exerciseId === target.dataset.exerciseId);
+          const setIdx = Number(target.dataset.setIndex);
+          if (entry && entry.sets.length > 1) {
+            entry.sets.splice(setIdx, 1);
+            render();
+          }
+          return;
+        }
         store.removeSetFromDraft(target.dataset.exerciseId, Number(target.dataset.setIndex));
         return;
       }
@@ -498,7 +711,15 @@
         const setIdx = Number(target.dataset.setIndex);
         const field = target.dataset.inputField;
         const val = Math.max(0, Number(target.value) || 0);
-        store.updateSetField(exId, setIdx, field, val, true);
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill) {
+          const entry = draft?.exercises.find((e) => e.exerciseId === exId);
+          if (entry && entry.sets[setIdx]) {
+            entry.sets[setIdx][field] = val;
+          }
+        } else {
+          store.updateSetField(exId, setIdx, field, val, true);
+        }
         updateDraftLiveDisplay(exId, field === 'weight' ? val : undefined);
         return;
       }
@@ -520,8 +741,38 @@
         const field = target.dataset.inputField;
         const val = Math.max(0, Number(target.value) || 0);
         target.value = String(val);
-        store.updateSetField(exId, setIdx, field, val, true);
+        const { isBackfill, draft } = getCurrentEditableDraft();
+        if (isBackfill) {
+          const entry = draft?.exercises.find((e) => e.exerciseId === exId);
+          if (entry && entry.sets[setIdx]) {
+            entry.sets[setIdx][field] = val;
+          }
+        } else {
+          store.updateSetField(exId, setIdx, field, val, true);
+        }
         updateDraftLiveDisplay(exId, field === 'weight' ? val : undefined);
+        return;
+      }
+
+      if (target.dataset.action === 'select-view-date') {
+        const today = CycleEngine.formatDateLocal();
+        const chosen = target.value || today;
+        uiState.selectedDate = chosen > today ? today : chosen;
+        uiState.backfillDraft = null;
+        render();
+        return;
+      }
+
+      if (target.dataset.action === 'backfill-select-exercise') {
+        if (uiState.modal && uiState.modal.type === 'backfill-form') {
+          const form = target.closest('form');
+          const dateInput = form?.querySelector('input[name="date"]');
+          if (dateInput && dateInput.value) {
+            uiState.modal.date = dateInput.value;
+          }
+          uiState.modal.exerciseId = target.value;
+          render();
+        }
         return;
       }
 
@@ -585,6 +836,61 @@
       if (!form.dataset.form) return;
       event.preventDefault();
       const fd = new FormData(form);
+
+      if (form.dataset.form === 'save-single-backfill') {
+        const today = CycleEngine.formatDateLocal();
+        const date = String(fd.get('date') || '').trim();
+        if (!date || date > today) {
+          showToast('補登日期不可晚於今天');
+          return;
+        }
+        const exerciseId = String(fd.get('exerciseId') || '');
+        const ex = store.getState().exercises.find((e) => e.id === exerciseId);
+        if (!ex) {
+          showToast('找不到指定的動作');
+          return;
+        }
+        const venue = String(fd.get('venue') || ex.venue || '啞鈴');
+        const setsCount = Math.min(20, Math.max(1, Math.round(Number(fd.get('setsCount')) || 1)));
+        const weight = Math.max(0, Number(fd.get('weight')) || 0);
+        const reps = Math.max(1, Math.round(Number(fd.get('reps')) || 1));
+        const rpe = String(fd.get('rpe') || 'just_right');
+
+        const sets = Array.from({ length: setsCount }, () => ({
+          weight,
+          reps,
+          rpe,
+          completed: true
+        }));
+
+        uiState.modal = null;
+        commitBackfillPayload(
+          {
+            date,
+            dayId: ex.dayId,
+            exercises: [{ exerciseId, venue, sets }]
+          },
+          false
+        );
+        return;
+      }
+
+      if (form.dataset.form === 'apply-template-backfill') {
+        const today = CycleEngine.formatDateLocal();
+        const date = String(fd.get('date') || '').trim();
+        const dayId = String(fd.get('dayId') || 'day1');
+        if (!date || date > today) {
+          showToast('補登日期不可晚於今天');
+          return;
+        }
+        uiState.modal = null;
+        uiState.selectedDate = date;
+        uiState.activeTab = 'today';
+        uiState.backfillDraft = store.createBackfillDraftForDay(date, dayId);
+        render();
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        return;
+      }
 
       if (form.dataset.form === 'save-tutorial') {
         const exId = form.dataset.exerciseId;
