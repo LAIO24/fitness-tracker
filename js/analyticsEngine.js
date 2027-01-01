@@ -39,11 +39,17 @@
     };
   }
 
+  function compareLogsChronological(a, b) {
+    const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
+    if (dateCmp !== 0) return dateCmp;
+    const timeCmp = String(a.completedAt || a.date || '').localeCompare(String(b.completedAt || b.date || ''));
+    if (timeCmp !== 0) return timeCmp;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  }
+
   function getExerciseHistory(logs, exerciseId) {
     const entries = [];
-    const sortedLogs = [...(logs || [])].sort((a, b) =>
-      String(a.completedAt || a.date).localeCompare(String(b.completedAt || b.date))
-    );
+    const sortedLogs = [...(logs || [])].sort(compareLogsChronological);
 
     for (const log of sortedLogs) {
       const exEntry = (log.exercises || []).find((e) => e.exerciseId === exerciseId);
@@ -54,6 +60,7 @@
         logId: log.id,
         date: log.date,
         completedAt: log.completedAt || log.date,
+        isBackfilled: Boolean(log.isBackfilled),
         venue: exEntry.venue,
         sets: exEntry.sets,
         volume: exEntry.volume !== undefined ? exEntry.volume : metrics.volume,
@@ -167,11 +174,56 @@
     }
   }
 
+  function recalculateAllLogs(logs) {
+    const sorted = [...(logs || [])].sort(compareLogsChronological);
+    const bestByExercise = new Map();
+
+    for (const log of sorted) {
+      let totalVolume = 0;
+      const entries = Array.isArray(log.exercises) ? log.exercises : [];
+      for (const entry of entries) {
+        const metrics = computeExerciseMetrics(entry.sets);
+        entry.volume = metrics.volume;
+        entry.maxWeight = metrics.maxWeight;
+        entry.completedSets = metrics.completedSets;
+        entry.overallRpe = metrics.overallRpe;
+
+        if (metrics.completedSets === 0) {
+          entry.isWeightPR = false;
+          entry.isVolumePR = false;
+          continue;
+        }
+
+        const prev = bestByExercise.get(entry.exerciseId);
+        if (!prev) {
+          entry.isWeightPR = false;
+          entry.isVolumePR = false;
+          bestByExercise.set(entry.exerciseId, {
+            bestWeight: metrics.maxWeight,
+            bestVolume: metrics.volume
+          });
+        } else {
+          entry.isWeightPR = metrics.maxWeight > 0 && metrics.maxWeight > prev.bestWeight;
+          entry.isVolumePR = metrics.volume > 0 && metrics.volume > prev.bestVolume;
+          prev.bestWeight = Math.max(prev.bestWeight, metrics.maxWeight);
+          prev.bestVolume = Math.max(prev.bestVolume, metrics.volume);
+        }
+
+        totalVolume += metrics.volume;
+      }
+      log.totalVolume = Math.round(totalVolume * 10) / 10;
+    }
+
+    return sorted;
+  }
+
   const AnalyticsEngine = {
     computeExerciseMetrics,
+    compareLogsChronological,
     getExerciseHistory,
     getHistoricalBest,
     evaluatePR,
+    recalculateAllLogs,
     shouldSuggestOverload,
     getLastExerciseTemplate,
     parseYouTubeId,

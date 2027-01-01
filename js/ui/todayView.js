@@ -191,15 +191,178 @@
     `;
   }
 
-  function renderTodayView(store) {
+  function renderDateSwitcher(selectedDate, today) {
+    const isPast = selectedDate < today;
+    return `
+      <section class="date-switcher-bar" aria-label="訓練日期切換">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="shift-view-date" data-delta="-1" aria-label="前一天">◀</button>
+        <input type="date" class="date-input tabular" max="${escapeHtml(today)}" value="${escapeHtml(selectedDate)}" data-action="select-view-date" aria-label="選擇檢視或補登日期" />
+        <button type="button" class="btn btn-secondary btn-sm" data-action="shift-view-date" data-delta="1" ${!isPast ? 'disabled' : ''} aria-label="後一天">▶</button>
+        ${
+          isPast
+            ? `<button type="button" class="btn btn-primary btn-sm" data-action="reset-view-date">回到今日</button>`
+            : `<span class="badge badge-volt" style="flex-shrink:0;">今日</span>`
+        }
+      </section>
+    `;
+  }
+
+  function renderPastDateLogs(logs, exercises, selectedDate) {
+    if (!logs || logs.length === 0) {
+      return `
+        <section class="card">
+          <div class="muted small" style="text-align:center;padding:8px 0;">
+            ${escapeHtml(selectedDate)} 尚無訓練紀錄，可下方選擇「套用課表範本」或「單筆快速補登」。
+          </div>
+        </section>
+      `;
+    }
+
+    return logs
+      .map((log) => {
+        const dayMeta = Constants.WORKOUT_DAYS.find((d) => d.id === log.dayId);
+        const prCount = (log.exercises || []).filter((e) => e.isWeightPR || e.isVolumePR).length;
+        return `
+          <section class="card" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(dayMeta ? dayMeta.title : log.dayId)}</strong>
+                ${log.isBackfilled ? '<span class="badge badge-cyan">補登</span>' : '<span class="badge badge-emerald">當日打卡</span>'}
+                ${prCount > 0 ? `<span class="badge badge-orange">${SVG.trophy} ${prCount} PR</span>` : ''}
+              </div>
+              <button type="button" class="btn btn-danger btn-sm" data-action="delete-log" data-log-id="${escapeHtml(log.id)}">刪除</button>
+            </div>
+            <div class="small muted tabular">
+              總容量 <strong style="color:var(--volt)">${log.totalVolume} kg</strong> · 完成 ${(log.exercises || []).length} 個動作
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              ${(log.exercises || [])
+                .map((entry) => {
+                  const exDef = exercises.find((e) => e.id === entry.exerciseId);
+                  const unitShort = exDef && exDef.metricUnit === 'seconds' ? '秒' : '下';
+                  const completedSets = (entry.sets || []).filter((s) => s && s.completed);
+                  const summarySets = completedSets
+                    .map((s) => `${Number(s.weight)}kg×${Number(s.reps)}${unitShort}`)
+                    .join(' / ');
+                  return `
+                    <div class="small" style="background:var(--surface-2);padding:6px 9px;border-radius:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <span><strong>${escapeHtml(entry.name || entry.exerciseId)}</strong> <span class="muted">(${escapeHtml(entry.venue || '啞鈴')})</span></span>
+                      <span class="tabular muted">${escapeHtml(summarySets)}</span>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </section>
+        `;
+      })
+      .join('');
+  }
+
+  function renderPastDateView(store, uiState, selectedDate, today) {
+    const state = store.getState();
+    const dayLogs = store.getLogsByDate(selectedDate);
+    const draft = uiState.backfillDraft && uiState.backfillDraft.date === selectedDate ? uiState.backfillDraft : null;
+
+    let draftHtml = '';
+    if (draft) {
+      const dayMeta = Constants.WORKOUT_DAYS.find((d) => d.id === draft.dayId);
+      let totalSets = 0;
+      let completedSets = 0;
+      let totalVolume = 0;
+      for (const entry of draft.exercises) {
+        totalSets += entry.sets.length;
+        completedSets += entry.sets.filter((s) => s.completed).length;
+        totalVolume += AnalyticsEngine.computeExerciseMetrics(entry.sets).volume;
+      }
+      const pct = totalSets > 0 ? Math.round((completedSets / totalSets) * 100) : 0;
+
+      draftHtml = `
+        <section class="card card-elevated">
+          <div class="hero-top">
+            <span class="badge badge-cyan">套用範本補登</span>
+            <span class="badge badge-muted tabular">${escapeHtml(selectedDate)}</span>
+          </div>
+          <h2 class="hero-title" style="margin-top:6px;">${escapeHtml(dayMeta ? dayMeta.title : draft.dayId)}</h2>
+          <div class="progress-wrap">
+            <div class="progress-meta tabular">
+              <span>已打勾 <strong style="color:var(--text)" data-session-sets>${completedSets}/${totalSets}</strong> 組 (${pct}%)</span>
+              <span>補登容量 <strong style="color:var(--volt)" data-session-volume>${Math.round(totalVolume * 10) / 10}</strong> kg</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" data-session-progress style="width:${pct}%"></div>
+            </div>
+          </div>
+        </section>
+
+        ${draft.exercises
+          .map((entry) => {
+            const ex = state.exercises.find((e) => e.id === entry.exerciseId);
+            return ex ? renderExerciseCard(ex, entry, state.logs) : '';
+          })
+          .join('')}
+
+        <div class="card">
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary" data-action="cancel-backfill-draft">取消範本</button>
+            <button type="button" class="btn btn-primary" data-action="finish-backfill">儲存補登紀錄</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      ${renderDateSwitcher(selectedDate, today)}
+
+      <div class="callout backfill-banner" role="status">
+        <div>
+          <div>📅 正在檢視／補登 <strong class="tabular">${escapeHtml(selectedDate)}</strong> 的紀錄</div>
+          <div class="small muted" style="font-weight:500;margin-top:2px;">補打過去紀錄不會影響目前「今日排定課表」的做 2 休 1 循環進度。</div>
+        </div>
+      </div>
+
+      ${renderPastDateLogs(dayLogs, state.exercises, selectedDate)}
+
+      <section class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+          <h2 class="section-title" style="margin:0;">補打／補登訓練</h2>
+          <button type="button" class="btn btn-primary btn-sm" data-action="open-backfill-modal" data-mode="single" data-date="${escapeHtml(selectedDate)}">
+            ${SVG.plus} 單筆快速補登
+          </button>
+        </div>
+        <div class="small muted">一鍵套用課表範本帶入動作清單，修改重量／次數並打勾後儲存：</div>
+        <div class="chip-row">
+          ${Constants.WORKOUT_DAYS.map(
+            (d) => `
+            <button type="button" class="chip ${draft && draft.dayId === d.id ? 'is-active' : ''}"
+              data-action="load-backfill-template" data-day-id="${escapeHtml(d.id)}" data-date="${escapeHtml(selectedDate)}">
+              ${escapeHtml(d.title)}
+            </button>
+          `
+          ).join('')}
+        </div>
+      </section>
+
+      ${draftHtml}
+    `;
+  }
+
+  function renderTodayView(store, uiState) {
     store.ensureTodaySync();
     const state = store.getState();
     const today = CycleEngine.formatDateLocal();
+    const selectedDate = (uiState && uiState.selectedDate) || today;
+
+    if (selectedDate < today) {
+      return renderPastDateView(store, uiState || {}, selectedDate, today);
+    }
+
     const vm = CycleEngine.getTodayViewModel(state.cycle, today);
 
     if (vm.status === 'completed_today') {
       const doneSlot = vm.completedDaySlot;
       return `
+        ${renderDateSwitcher(today, today)}
         <section class="card card-elevated">
           <div class="hero-top">
             <span class="badge badge-emerald">今日已完成訓練</span>
@@ -225,6 +388,7 @@
     if (vm.status === 'scheduled_rest' || vm.status === 'postponed_rest') {
       const isPostponed = vm.status === 'postponed_rest';
       return `
+        ${renderDateSwitcher(today, today)}
         <section class="card card-elevated">
           <div class="hero-top">
             <span class="badge ${isPostponed ? 'badge-orange' : 'badge-cyan'}">
@@ -266,6 +430,7 @@
     const pct = totalSets > 0 ? Math.round((completedSets / totalSets) * 100) : 0;
 
     return `
+      ${renderDateSwitcher(today, today)}
       <section class="card card-elevated">
         <div class="hero-top">
           <span class="badge badge-volt">今日排定課表</span>

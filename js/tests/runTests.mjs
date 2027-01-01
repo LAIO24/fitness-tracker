@@ -621,4 +621,205 @@ test('TimerAudio uses absolute endTimeMs, silent WAV loop keep-alive, and backgr
   }
 });
 
+// 10. Backfill / Retroactive Logging Tests
+test('Store.saveBackfillWorkout sets isBackfilled, preserves cycle progress and activeDraft, and persists', () => {
+  const prevLS = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+  try {
+    const store = Store.createStore();
+    const todayDraft = store.getOrCreateDraftForDay('day1');
+    store.toggleSetCompleted(todayDraft.exercises[0].exerciseId, 0);
+    const cycleBefore = JSON.parse(JSON.stringify(store.getState().cycle));
+    const draftBefore = JSON.parse(JSON.stringify(store.getState().activeDraft));
+
+    const pastDate = CycleEngine.addDays(CycleEngine.formatDateLocal(), -2);
+    const res = store.saveBackfillWorkout({
+      date: pastDate,
+      dayId: 'day2',
+      exercises: [
+        {
+          exerciseId: 'ex-2-1',
+          venue: '啞鈴',
+          sets: [
+            { weight: 16, reps: 10, rpe: 'just_right', completed: true },
+            { weight: 16, reps: 10, rpe: 'just_right', completed: true }
+          ]
+        }
+      ]
+    });
+
+    assert.ok(res);
+    assert.equal(res.logRecord.date, pastDate);
+    assert.equal(res.logRecord.isBackfilled, true);
+    assert.equal(res.logRecord.totalVolume, 320);
+
+    // Cycle pointer and today's activeDraft MUST remain untouched
+    assert.deepEqual(store.getState().cycle, cycleBefore);
+    assert.deepEqual(store.getState().activeDraft, draftBefore);
+
+    // Persisted in localStorage & round-trips through Storage export/import
+    const exported = Storage.exportBackupJson(store.getState());
+    const imported = Storage.parseAndValidateBackup(exported, CycleEngine.formatDateLocal());
+    assert.equal(imported.ok, true);
+    assert.equal(imported.state.logs.length, 1);
+    assert.equal(imported.state.logs[0].isBackfilled, true);
+    assert.equal(imported.state.logs[0].date, pastDate);
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
+});
+
+test('Store.findBackfillConflicts supports replace (merge/overwrite) and append modes', () => {
+  const prevLS = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+  try {
+    const store = Store.createStore();
+    const targetDate = '2026-12-28';
+
+    store.saveBackfillWorkout({
+      date: targetDate,
+      dayId: 'day1',
+      exercises: [
+        {
+          exerciseId: 'ex-1-1',
+          venue: '啞鈴',
+          sets: [{ weight: 14, reps: 10, rpe: 'just_right', completed: true }]
+        }
+      ]
+    });
+
+    const conflicts = store.findBackfillConflicts(targetDate, ['ex-1-1', 'ex-1-2']);
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0].exerciseId, 'ex-1-1');
+
+    // Replace/merge mode: overwrites ex-1-1 and merges ex-1-2 into the same day without duplicate logs
+    store.saveBackfillWorkout({
+      date: targetDate,
+      dayId: 'day1',
+      conflictMode: 'replace',
+      exercises: [
+        {
+          exerciseId: 'ex-1-1',
+          venue: '啞鈴',
+          sets: [{ weight: 18, reps: 10, rpe: 'just_right', completed: true }]
+        },
+        {
+          exerciseId: 'ex-1-2',
+          venue: '啞鈴',
+          sets: [{ weight: 12, reps: 10, rpe: 'just_right', completed: true }]
+        }
+      ]
+    });
+
+    const logsAfterReplace = store.getLogsByDate(targetDate);
+    assert.equal(logsAfterReplace.length, 1);
+    assert.equal(logsAfterReplace[0].exercises.length, 2);
+    assert.equal(logsAfterReplace[0].totalVolume, 300);
+
+    // Append mode: creates a separate second log record on the same date
+    store.saveBackfillWorkout({
+      date: targetDate,
+      dayId: 'day1',
+      conflictMode: 'append',
+      exercises: [
+        {
+          exerciseId: 'ex-1-1',
+          venue: '啞鈴',
+          sets: [{ weight: 20, reps: 5, rpe: 'failure', completed: true }]
+        }
+      ]
+    });
+
+    const logsAfterAppend = store.getLogsByDate(targetDate);
+    assert.equal(logsAfterAppend.length, 2);
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
+});
+
+test('AnalyticsEngine sorts chronologically by date and recalculates PRs after backfill and deleteLog', () => {
+  const prevLS = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+  try {
+    const store = Store.createStore();
+
+    // First log on 2026-12-25 with 16kg
+    store.saveBackfillWorkout({
+      date: '2026-12-25',
+      dayId: 'day1',
+      exercises: [
+        {
+          exerciseId: 'ex-1-1',
+          venue: '啞鈴',
+          sets: [{ weight: 16, reps: 10, rpe: 'just_right', completed: true }]
+        }
+      ]
+    });
+
+    // Later backfill an OLDER date 2026-12-20 with 18kg (higher than 2026-12-25!)
+    const olderRes = store.saveBackfillWorkout({
+      date: '2026-12-20',
+      dayId: 'day1',
+      exercises: [
+        {
+          exerciseId: 'ex-1-1',
+          venue: '啞鈴',
+          sets: [{ weight: 18, reps: 10, rpe: 'just_right', completed: true }]
+        }
+      ]
+    });
+
+    const history = AnalyticsEngine.getExerciseHistory(store.getState().logs, 'ex-1-1');
+    assert.equal(history.length, 2);
+    // Chronological order: 2026-12-20 must come BEFORE 2026-12-25
+    assert.equal(history[0].date, '2026-12-20');
+    assert.equal(history[1].date, '2026-12-25');
+    // Neither is PR because 2026-12-20 is first (18kg), and 2026-12-25 (16kg) is lower
+    assert.equal(history[0].isWeightPR, false);
+    assert.equal(history[1].isWeightPR, false);
+
+    // Add 2026-12-28 with 20kg -> should be WeightPR & VolumePR
+    store.saveBackfillWorkout({
+      date: '2026-12-28',
+      dayId: 'day1',
+      exercises: [
+        {
+          exerciseId: 'ex-1-1',
+          venue: '啞鈴',
+          sets: [{ weight: 20, reps: 10, rpe: 'just_right', completed: true }]
+        }
+      ]
+    });
+    const history3 = AnalyticsEngine.getExerciseHistory(store.getState().logs, 'ex-1-1');
+    assert.equal(history3[2].isWeightPR, true);
+
+    // Delete 2026-12-20 -> now 2026-12-25 (16kg) becomes the first baseline, 2026-12-28 remains PR
+    assert.equal(store.deleteLog(olderRes.logRecord.id), true);
+    const historyAfterDel = AnalyticsEngine.getExerciseHistory(store.getState().logs, 'ex-1-1');
+    assert.equal(historyAfterDel.length, 2);
+    assert.equal(historyAfterDel[0].date, '2026-12-25');
+    assert.equal(historyAfterDel[1].isWeightPR, true);
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
+});
+
 console.log(`\nAll ${passed} test suites passed.`);
